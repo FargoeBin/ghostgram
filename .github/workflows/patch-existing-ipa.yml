@@ -1,0 +1,199 @@
+name: Quick Patch Existing Ghostgram IPA (Sideload Fix)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  patch-ipa:
+    name: Inject GGSideloadFix.dylib into Ghostgram.ipa
+    runs-on: macos-15
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository (no submodules)
+        uses: actions/checkout@v4
+        with:
+          submodules: false
+          fetch-depth: 1
+
+      - name: Patch Ghostgram.ipa with GGSideloadFix.dylib
+        run: |
+          set -euxo pipefail
+
+          curl -fL "https://github.com/FargoeBin/ghostgram/releases/download/ghostgram-v13.1.1-3737-2/Ghostgram.ipa" -o orig.ipa
+          rm -rf work_ipa
+          mkdir -p work_ipa
+          unzip -q orig.ipa -d work_ipa
+
+          APP_DIR="work_ipa/Payload/Ghostgram.app"
+          APP_BIN="$APP_DIR/Ghostgram"
+          mkdir -p "$APP_DIR/Frameworks"
+
+          codesign -d --entitlements :- --xml "$APP_DIR" > app.entitlements
+          plutil -lint app.entitlements
+
+          cat > GGSideloadFix.m <<'EOF'
+          #import <Foundation/Foundation.h>
+          #import <UIKit/UIKit.h>
+          #import <objc/runtime.h>
+
+          static BOOL gGGUseFallbackAppGroup = NO;
+
+          @interface NSFileManager (GGSideloadFix)
+          - (NSURL *)ggfix_containerURLForSecurityApplicationGroupIdentifier:(NSString *)groupIdentifier;
+          @end
+
+          @implementation NSFileManager (GGSideloadFix)
+
+          - (NSURL *)ggfix_containerURLForSecurityApplicationGroupIdentifier:(NSString *)groupIdentifier {
+              NSURL *realURL = [self ggfix_containerURLForSecurityApplicationGroupIdentifier:groupIdentifier];
+              if (realURL != nil) {
+                  return realURL;
+              }
+              NSArray<NSURL *> *urls = [self URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask];
+              NSURL *docsURL = [urls firstObject];
+              if (docsURL == nil) {
+                  docsURL = [NSURL fileURLWithPath:[NSHomeDirectory() stringByAppendingPathComponent:@"Documents"] isDirectory:YES];
+              }
+              NSURL *fallbackURL = [docsURL URLByAppendingPathComponent:@"GGAppGroup" isDirectory:YES];
+              [self createDirectoryAtURL:fallbackURL withIntermediateDirectories:YES attributes:nil error:nil];
+              return fallbackURL;
+          }
+
+          @end
+
+          @interface NSUserDefaults (GGSideloadFix)
+          - (instancetype)ggfix_initWithSuiteName:(NSString *)suitename;
+          @end
+
+          @implementation NSUserDefaults (GGSideloadFix)
+
+          - (instancetype)ggfix_initWithSuiteName:(NSString *)suitename {
+              if (gGGUseFallbackAppGroup && suitename != nil && [suitename hasPrefix:@"group."]) {
+                  suitename = [@"gg.sideload." stringByAppendingString:suitename];
+              }
+              return [self ggfix_initWithSuiteName:suitename];
+          }
+
+          @end
+
+          __attribute__((constructor))
+          static void GGSideloadFixInit(void) {
+              @autoreleasepool {
+                  NSString *bundleId = [[NSBundle mainBundle] bundleIdentifier];
+                  if (bundleId.length > 0) {
+                      NSString *groupName = [@"group." stringByAppendingString:bundleId];
+                      NSURL *probe = [[NSFileManager defaultManager] containerURLForSecurityApplicationGroupIdentifier:groupName];
+                      gGGUseFallbackAppGroup = (probe == nil);
+                  } else {
+                      gGGUseFallbackAppGroup = YES;
+                  }
+
+                  Method origFM = class_getInstanceMethod([NSFileManager class], @selector(containerURLForSecurityApplicationGroupIdentifier:));
+                  Method swizFM = class_getInstanceMethod([NSFileManager class], @selector(ggfix_containerURLForSecurityApplicationGroupIdentifier:));
+                  if (origFM != NULL && swizFM != NULL) {
+                      method_exchangeImplementations(origFM, swizFM);
+                  }
+
+                  if (gGGUseFallbackAppGroup) {
+                      Method origUD = class_getInstanceMethod([NSUserDefaults class], @selector(initWithSuiteName:));
+                      Method swizUD = class_getInstanceMethod([NSUserDefaults class], @selector(ggfix_initWithSuiteName:));
+                      if (origUD != NULL && swizUD != NULL) {
+                          method_exchangeImplementations(origUD, swizUD);
+                      }
+                  }
+              }
+          }
+          EOF
+
+          DYLIB_OUT="$APP_DIR/Frameworks/GGSideloadFix.dylib"
+          xcrun -sdk iphoneos clang \
+            -arch arm64 \
+            -mios-version-min=15.0 \
+            -fobjc-arc \
+            -dynamiclib \
+            -install_name "@executable_path/Frameworks/GGSideloadFix.dylib" \
+            -framework Foundation \
+            -framework UIKit \
+            GGSideloadFix.m \
+            -o "$DYLIB_OUT"
+
+          codesign --remove-signature "$APP_BIN"
+
+          python3 - "$APP_BIN" <<'EOF'
+          import struct, sys
+
+          bin_path = sys.argv[1]
+          dylib_path = b"@executable_path/Frameworks/GGSideloadFix.dylib\x00"
+          while len(dylib_path) % 8 != 0:
+              dylib_path += b"\x00"
+
+          with open(bin_path, "rb") as f:
+              data = bytearray(f.read())
+
+          magic, cputype, cpusubtype, filetype, ncmds, sizeofcmds, flags, reserved = struct.unpack_from("<8I", data, 0)
+          assert magic == 0xFEEDFACF, f"Unexpected Mach-O magic: {hex(magic)}"
+
+          pos = 32
+          min_sect_offset = len(data)
+          for _ in range(ncmds):
+              cmd, cmdsize = struct.unpack_from("<2I", data, pos)
+              if cmd == 0x19:  # LC_SEGMENT_64
+                  nsects = struct.unpack_from("<I", data, pos + 64)[0]
+                  sect_pos = pos + 72
+                  for _ in range(nsects):
+                      sect_offset = struct.unpack_from("<I", data, sect_pos + 48)[0]
+                      if sect_offset > 0 and sect_offset < min_sect_offset:
+                          min_sect_offset = sect_offset
+                      sect_pos += 80
+              pos += cmdsize
+
+          assert pos == 32 + sizeofcmds, f"Load commands end mismatch: {pos} vs {32 + sizeofcmds}"
+
+          LC_LOAD_DYLIB = 0x0C
+          cmd_header = struct.pack("<6I", LC_LOAD_DYLIB, 24 + len(dylib_path), 24, 2, 0x00010000, 0x00010000)
+          new_cmd = cmd_header + dylib_path
+
+          assert pos + len(new_cmd) <= min_sect_offset, f"Not enough Mach-O header space: {pos + len(new_cmd)} > {min_sect_offset}"
+
+          data[pos:pos + len(new_cmd)] = new_cmd
+          struct.pack_into("<2I", data, 16, ncmds + 1, sizeofcmds + len(new_cmd))
+
+          with open(bin_path, "wb") as f:
+              f.write(data)
+
+          print(f"Injected LC_LOAD_DYLIB ({len(new_cmd)} bytes) at {pos}; min_sect_offset={min_sect_offset}")
+          EOF
+
+          otool -L "$APP_BIN" | grep "GGSideloadFix.dylib"
+
+          python3 build-system/Make/ImportCertificates.py --path build-system/fake-codesigning/certs
+          SIGN_ID="Apple Distribution: Telegram FZ-LLC (C67CF9S4VU)"
+
+          codesign --force --sign "$SIGN_ID" "$DYLIB_OUT"
+          codesign --force --sign "$SIGN_ID" --entitlements app.entitlements "$APP_DIR"
+          codesign -dvv "$APP_DIR"
+
+          mkdir -p out
+          (cd work_ipa && zip -qry ../out/Ghostgram.ipa Payload)
+          ls -lh out/Ghostgram.ipa
+
+      - name: Upload Patched IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Ghostgram-13.1.1-3737-sideload-fixed-ipa
+          path: out/Ghostgram.ipa
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Publish Patched GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="ghostgram-v13.1.1-3737-sideload-fix-${GITHUB_RUN_NUMBER}"
+          gh release create "$TAG" out/Ghostgram.ipa \
+            --title "Ghostgram 13.1.1 (3737) Unsigned (Sideload Fix)" \
+            --notes "Unsigned Ghostgram IPA with GGSideloadFix.dylib injected so sideloaded installs without native Apple App Group entitlements automatically use Documents/GGAppGroup instead of showing a black screen."
