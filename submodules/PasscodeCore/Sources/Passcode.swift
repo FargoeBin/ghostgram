@@ -32,7 +32,7 @@ public final class PasscodeEnvironment: @unchecked Sendable {
     private var resolvedPrivateAccessGroup: String?
 
     init() {
-        
+
     }
 
     public func configure(_ configuration: PasscodeConfiguration, privateAccessGroup: (() -> String?)? = nil) throws {
@@ -116,7 +116,7 @@ final class PasscodeKeychain: PasscodeStorage {
     private let environment: PasscodeEnvironment
     init(environment: PasscodeEnvironment = .shared) { self.environment = environment }
 
-    func query(_ account: String) throws -> [String: Any] {
+    func query(_ account: String, includeAccessGroup: Bool = true) throws -> [String: Any] {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: try self.service(account),
@@ -124,7 +124,15 @@ final class PasscodeKeychain: PasscodeStorage {
             kSecAttrSynchronizable as String: false
         ]
         #if !os(macOS)
-        query[kSecAttrAccessGroup as String] = try account.hasPrefix("biometric.") ? self.environment.privateAccessGroup() : self.environment.sharedAccessGroup()
+        if includeAccessGroup {
+            if account.hasPrefix("biometric.") {
+                if let group = try? self.environment.privateAccessGroup() {
+                    query[kSecAttrAccessGroup as String] = group
+                }
+            } else if let group = try? self.environment.sharedAccessGroup() {
+                query[kSecAttrAccessGroup as String] = group
+            }
+        }
         #endif
         return query
     }
@@ -156,7 +164,14 @@ final class PasscodeKeychain: PasscodeStorage {
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         if let context { query[kSecUseAuthenticationContext as String] = context }
         var result: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        var status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecMissingEntitlement {
+            var fallbackQuery = try self.query(account, includeAccessGroup: false)
+            fallbackQuery[kSecReturnData as String] = true
+            fallbackQuery[kSecMatchLimit as String] = kSecMatchLimitOne
+            if let context { fallbackQuery[kSecUseAuthenticationContext as String] = context }
+            status = SecItemCopyMatching(fallbackQuery as CFDictionary, &result)
+        }
         if status == errSecItemNotFound { return nil }
         if status == errSecUserCanceled { throw PasscodeError.cancelled }
         guard status == errSecSuccess, let data = result as? Data else { throw PasscodeError.keychain(status) }
@@ -184,11 +199,15 @@ final class PasscodeKeychain: PasscodeStorage {
     #endif
 
     func write(_ data: Data, account: String, biometric: Bool = false) throws {
-        let query = try self.query(account)
+        var query = try self.query(account)
         if !biometric {
-            let status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
-            if status == errSecSuccess { return }
-            guard status == errSecItemNotFound else { throw PasscodeError.keychain(status) }
+            var updateStatus = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+            if updateStatus == errSecMissingEntitlement {
+                query = try self.query(account, includeAccessGroup: false)
+                updateStatus = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+            }
+            if updateStatus == errSecSuccess { return }
+            guard updateStatus == errSecItemNotFound else { throw PasscodeError.keychain(updateStatus) }
         }
         var insert = query
         insert[kSecValueData as String] = data
@@ -202,7 +221,22 @@ final class PasscodeKeychain: PasscodeStorage {
         } else {
             insert[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         }
-        let status = SecItemAdd(insert as CFDictionary, nil)
+        var status = SecItemAdd(insert as CFDictionary, nil)
+        if status == errSecMissingEntitlement {
+            var fallbackInsert = try self.query(account, includeAccessGroup: false)
+            fallbackInsert[kSecValueData as String] = data
+            if biometric {
+                var error: Unmanaged<CFError>?
+                guard let acl = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly, .biometryCurrentSet, &error) else {
+                    _ = error?.takeRetainedValue()
+                    throw PasscodeError.biometricsUnavailable
+                }
+                fallbackInsert[kSecAttrAccessControl as String] = acl
+            } else {
+                fallbackInsert[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            }
+            status = SecItemAdd(fallbackInsert as CFDictionary, nil)
+        }
         if biometric, status == errSecMissingEntitlement {
             throw PasscodeError.biometricsUnavailable
         }
@@ -210,7 +244,10 @@ final class PasscodeKeychain: PasscodeStorage {
     }
 
     func remove(_ account: String) throws {
-        let status = SecItemDelete(try self.query(account) as CFDictionary)
+        var status = SecItemDelete(try self.query(account) as CFDictionary)
+        if status == errSecMissingEntitlement {
+            status = SecItemDelete(try self.query(account, includeAccessGroup: false) as CFDictionary)
+        }
         guard status == errSecSuccess || status == errSecItemNotFound else { throw PasscodeError.keychain(status) }
     }
 }
@@ -230,7 +267,7 @@ public enum PasscodeKind: String, Codable, Sendable {
 public struct PasscodeCredentialReference: Codable, Equatable, Sendable {
     public let id: String
     public let kind: PasscodeKind
-    
+
     public init(id: String, kind: PasscodeKind) {
         self.id = id
         self.kind = kind
