@@ -1,0 +1,183 @@
+name: Build Ghostgram IPA
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build Unsigned IPA (release_arm64)
+    runs-on: xcode-27
+    timeout-minutes: 360
+
+    steps:
+      - name: Free runner disk space
+        run: |
+          set -euxo pipefail
+          df -h
+          sudo rm -rf \
+            /Users/runner/Library/Android \
+            /usr/local/lib/android \
+            /Users/runner/hostedtoolcache || true
+          df -h
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: false
+          fetch-depth: 0
+
+      - name: Initialize submodules
+        run: |
+          set -euxo pipefail
+          git submodule sync --recursive
+          git submodule update --init --recursive --depth 1 || git submodule update --init --recursive
+
+      - name: Configure Xcode 27 and Metal Toolchain
+        run: |
+          set -euxo pipefail
+          DESIRED_XCODE=$(python3 -c 'import json; print(json.load(open("versions.json"))["xcode"])')
+          if [ -d "/Applications/Xcode_${DESIRED_XCODE}.app" ]; then
+            sudo xcode-select -s "/Applications/Xcode_${DESIRED_XCODE}.app/Contents/Developer"
+          elif ls -d /Applications/Xcode_27*.app >/dev/null 2>&1; then
+            SELECTED_XCODE=$(ls -d /Applications/Xcode_27*.app | grep -v -i beta | sort -V | tail -n 1)
+            if [ -n "$SELECTED_XCODE" ]; then
+              sudo xcode-select -s "$SELECTED_XCODE/Contents/Developer"
+            fi
+          fi
+
+          ACTIVE_DEV_DIR="$(xcode-select -p)"
+          ACTIVE_XCODE_APP="$(cd "$ACTIVE_DEV_DIR/../.." && pwd -P)"
+          echo "Active Xcode: $ACTIVE_XCODE_APP ($ACTIVE_DEV_DIR)"
+
+          for app in /Applications/Xcode*.app; do
+            [ -e "$app" ] || continue
+            REAL_APP="$(cd "$app" && pwd -P)"
+            if [ "$REAL_APP" != "$ACTIVE_XCODE_APP" ]; then
+              echo "Removing unused Xcode: $app ($REAL_APP)"
+              sudo rm -rf "$app" || true
+            fi
+          done
+
+          sudo xcodebuild -runFirstLaunch || true
+          xcodebuild -version
+          if ! xcrun -sdk iphoneos metal -v >/dev/null 2>&1; then
+            echo "Metal Toolchain missing, downloading..."
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+          xcrun -sdk iphoneos metal -v
+          df -h
+
+      - name: Configure Ghostgram, Xcode Bazel rc, and Submodule Patches
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+        run: |
+          set -euo pipefail
+          if [ -z "$TG_API_ID" ] || [ -z "$TG_API_HASH" ]; then
+            echo "ERROR: TG_API_ID or TG_API_HASH secret is missing!" >&2
+            exit 1
+          fi
+
+          python3 - <<'EOF'
+          import json, os
+          config = {
+              "bundle_id": "ph.telegra.Telegraph",
+              "api_id": str(os.environ["TG_API_ID"]).strip(),
+              "api_hash": str(os.environ["TG_API_HASH"]).strip(),
+              "team_id": "C67CF9S4VU",
+              "app_center_id": "0",
+              "is_internal_build": "false",
+              "is_appstore_build": "false",
+              "appstore_id": "0",
+              "app_specific_url_scheme": "tg",
+              "premium_iap_product_id": "",
+              "enable_siri": False,
+              "enable_icloud": False
+          }
+          with open("build-system/ghostgram-configuration.json", "w") as f:
+              json.dump(config, f, indent=2)
+          print("Generated build-system/ghostgram-configuration.json")
+          EOF
+
+          chmod +x build-system/GGXcodeConfig.sh build-system/GGBuild.sh
+          GG_PATCHES_ONLY=1 build-system/GGBuild.sh
+
+          cat >> build-system/GGXcode.bazelrc <<'EOF'
+          startup --host_jvm_args=-Xmx2048m
+          build --worker_max_instances=2
+          EOF
+          cat build-system/GGXcode.bazelrc
+
+      - name: Build Ghostgram Unsigned IPA
+        run: |
+          set -euxo pipefail
+          BUILD_NUMBER_OFFSET="$(cat build_number_offset)"
+          APP_VERSION=$(python3 -c 'import json; print(json.load(open("versions.json"))["app"])')
+          COMMIT_COUNT=$(git rev-list --count HEAD)
+          BUILD_NUMBER=$((COMMIT_COUNT + BUILD_NUMBER_OFFSET))
+          echo "BUILD_NUMBER=${BUILD_NUMBER}" >> "$GITHUB_ENV"
+          echo "APP_VERSION=${APP_VERSION}" >> "$GITHUB_ENV"
+
+          python3 - <<'EOF'
+          with open("build-system/Make/Make.py", "r") as f:
+              src = f.read()
+          patched = src.replace("'--apple_generate_dsym'", "'--noapple_generate_dsym'").replace('"--apple_generate_dsym"', '"--noapple_generate_dsym"')
+          patched = patched.replace("'--output_groups=+dsyms'", "'--output_groups=-dsyms'").replace('"--output_groups=+dsyms"', '"--output_groups=-dsyms"')
+          if patched != src:
+              with open("build-system/Make/Make.py", "w") as f:
+                  f.write(patched)
+              print("Disabled dSYM generation in Make.py for CI build")
+          EOF
+
+          python3 build-system/Make/ImportCertificates.py --path build-system/fake-codesigning/certs
+
+          python3 -u build-system/Make/Make.py \
+            --overrideXcodeVersion \
+            --bazelUserRoot="/private/var/tmp/_bazel_gg" \
+            build \
+            --configurationPath="build-system/ghostgram-configuration.json" \
+            --codesigningInformationPath="build-system/fake-codesigning" \
+            --configuration=release_arm64 \
+            --buildNumber="$BUILD_NUMBER"
+
+          mkdir -p build-output/ipa
+          IPA_FOUND=""
+          if [ -f "bazel-bin/Telegram/Telegram.ipa" ]; then
+            IPA_FOUND="bazel-bin/Telegram/Telegram.ipa"
+          else
+            for f in bazel-out/applebin_ios-ios_arm*-opt-ST-*/bin/Telegram/Telegram.ipa; do
+              if [ -f "$f" ]; then
+                IPA_FOUND="$f"
+                break
+              fi
+            done
+          fi
+
+          if [ -z "$IPA_FOUND" ]; then
+            echo "ERROR: Built IPA not found!" >&2
+            find bazel-out -name "*.ipa" || true
+            exit 1
+          fi
+
+          cp -f "$IPA_FOUND" build-output/ipa/Ghostgram.ipa
+          ls -lh build-output/ipa/Ghostgram.ipa
+
+      - name: Upload Ghostgram IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Ghostgram-${{ env.APP_VERSION }}-${{ env.BUILD_NUMBER }}-unsigned-ipa
+          path: build-output/ipa/Ghostgram.ipa
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="ghostgram-v${APP_VERSION}-${BUILD_NUMBER}-${GITHUB_RUN_NUMBER}"
+          gh release create "$TAG" build-output/ipa/Ghostgram.ipa \
+            --title "Ghostgram ${APP_VERSION} (${BUILD_NUMBER}) Unsigned" \
+            --notes "Unsigned Ghostgram IPA build (${APP_VERSION}, build ${BUILD_NUMBER}) for sideloading (AltStore / SideStore / Sideloadly / TrollStore / Feather / ESign)."
