@@ -108,8 +108,18 @@ jobs:
           cat >> build-system/GGXcode.bazelrc <<'EOF'
           startup --host_jvm_args=-Xmx2048m
           build --worker_max_instances=2
+          build --disk_cache=/Users/runner/bazel-disk-cache
           EOF
           cat build-system/GGXcode.bazelrc
+
+      - name: Restore Bazel disk cache
+        uses: actions/cache@v4
+        with:
+          path: /Users/runner/bazel-disk-cache
+          key: bazel-gg-xcode27-${{ hashFiles('versions.json', 'MODULE.bazel.lock', '.gitmodules') }}-${{ github.run_id }}
+          restore-keys: |
+            bazel-gg-xcode27-${{ hashFiles('versions.json', 'MODULE.bazel.lock', '.gitmodules') }}-
+            bazel-gg-xcode27-
 
       - name: Build Ghostgram Unsigned IPA
         run: |
