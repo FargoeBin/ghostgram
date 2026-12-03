@@ -134,6 +134,43 @@ jobs:
 
           python3 build-system/Make/ImportCertificates.py --path build-system/fake-codesigning/certs
 
+          python3 - <<'EOF'
+          import datetime, glob, os, plistlib, subprocess, tempfile
+
+          with open("build-system/fake-codesigning/certs/Public.cer", "rb") as f:
+              cert_der = f.read()
+
+          signing_identity = "Apple Distribution: Telegram FZ-LLC (C67CF9S4VU)"
+          new_exp = datetime.datetime(2030, 10, 1, 0, 0, 0)
+
+          for path in sorted(glob.glob("build-system/fake-codesigning/profiles/*.mobileprovision")):
+              decoded = subprocess.check_output(["security", "cms", "-D", "-i", path])
+              plist = plistlib.loads(decoded)
+              old_exp = plist.get("ExpirationDate")
+              plist["ExpirationDate"] = new_exp
+              plist["DeveloperCertificates"] = [cert_der]
+              plist.pop("DER-Encoded-Profile", None)
+
+              with tempfile.NamedTemporaryFile(suffix=".plist", delete=False) as tmp:
+                  plistlib.dump(plist, tmp, fmt=plistlib.FMT_XML)
+                  tmp_path = tmp.name
+
+              subprocess.check_call([
+                  "security", "cms", "-S",
+                  "-k", "temp.keychain",
+                  "-N", signing_identity,
+                  "-i", tmp_path,
+                  "-o", path
+              ])
+              os.unlink(tmp_path)
+
+              verify_bytes = subprocess.check_output([
+                  "openssl", "smime", "-inform", "der", "-verify", "-noverify", "-in", path
+              ], stderr=subprocess.DEVNULL)
+              verified_plist = plistlib.loads(verify_bytes)
+              print(f"Refreshed {os.path.basename(path)}: {old_exp} -> {verified_plist['ExpirationDate']}")
+          EOF
+
           python3 -u build-system/Make/Make.py \
             --overrideXcodeVersion \
             --bazelUserRoot="/private/var/tmp/_bazel_gg" \
