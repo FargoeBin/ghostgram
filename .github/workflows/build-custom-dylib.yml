@@ -1,22 +1,25 @@
-name: Build GGCustomFix.dylib (Stars + Credits)
+name: Build GGCustomFix.dylib & Release IPA (Stars + Credits)
 
 on:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-dylib:
-    name: Compile GGCustomFix.dylib (Linux)
+    name: Compile GGCustomFix.dylib & Update IPA Release (Linux)
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
     steps:
-      - name: Compile GGCustomFix.dylib
+      - name: Compile zero-swizzle GGCustomFix.dylib and repack IPA
         run: |
           set -euxo pipefail
 
           if ! command -v clang >/dev/null 2>&1 || ! command -v ld64.lld >/dev/null 2>&1; then
             sudo apt-get update
-            sudo apt-get install -y clang lld llvm
+            sudo apt-get install -y clang lld llvm unzip zip
           fi
 
           mkdir -p /tmp/sdks out
@@ -44,6 +47,24 @@ jobs:
               }
           }
 
+          static UIWindow *GGKeyWindow(void) {
+              UIApplication *app = [UIApplication sharedApplication];
+              if (app == nil) return nil;
+              if ([app respondsToSelector:@selector(connectedScenes)]) {
+                  for (UIScene *scene in app.connectedScenes) {
+                      if (scene.activationState == UISceneActivationStateForegroundActive &&
+                          [scene isKindOfClass:[UIWindowScene class]]) {
+                          UIWindowScene *ws = (UIWindowScene *)scene;
+                          for (UIWindow *w in ws.windows) {
+                              if (w.isKeyWindow && !w.hidden) return w;
+                          }
+                          if (ws.windows.count > 0) return ws.windows.firstObject;
+                      }
+                  }
+              }
+              return app.keyWindow;
+          }
+
           static UIViewController *GGTopMostVC(UIWindow *win) {
               UIViewController *vc = win.rootViewController;
               while (vc.presentedViewController != nil) {
@@ -52,59 +73,87 @@ jobs:
               return vc;
           }
 
-          @interface GGCustomFixHelper : NSObject
+          @interface GGCustomFixWatcher : NSObject
           + (instancetype)shared;
+          - (void)startAfterLaunch:(NSNotification *)note;
+          - (void)tick:(NSTimer *)timer;
           - (void)openFargoeBin:(id)sender;
           @end
 
-          @implementation GGCustomFixHelper
+          @implementation GGCustomFixWatcher {
+              NSTimer *_timer;
+          }
 
           + (instancetype)shared {
-              static GGCustomFixHelper *instance = nil;
+              static GGCustomFixWatcher *instance = nil;
               static dispatch_once_t onceToken;
               dispatch_once(&onceToken, ^{
-                  instance = [[GGCustomFixHelper alloc] init];
+                  instance = [[GGCustomFixWatcher alloc] init];
               });
               return instance;
+          }
+
+          - (void)startAfterLaunch:(NSNotification *)note {
+              dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                  if (self->_timer == nil) {
+                      self->_timer = [[NSTimer scheduledTimerWithTimeInterval:0.6
+                                                                       target:self
+                                                                     selector:@selector(tick:)
+                                                                     userInfo:nil
+                                                                      repeats:YES] retain];
+                  }
+              });
           }
 
           - (void)openFargoeBin:(id)sender {
               GGOpenURLString(@"ghostgram://resolve?domain=fargoe_bin");
           }
 
-          @end
-
-          static UIView *GGFindGhostgramLinkAnchor(UIView *view, int depth) {
-              if (view == nil || depth > 4 || view.tag == kGGCreditButtonTag) {
-                  return nil;
-              }
-              NSString *accVal = view.accessibilityValue;
-              if (accVal != nil && ([accVal rangeOfString:@"@ghostgramforum"].location != NSNotFound ||
-                                    [accVal rangeOfString:@"@ghostgramchat"].location != NSNotFound)) {
-                  return view;
-              }
-              NSString *accLbl = view.accessibilityLabel;
-              if (accLbl != nil && [accLbl rangeOfString:@"@ghostgramforum"].location != NSNotFound) {
-                  return view;
-              }
-              for (UIView *sub in view.subviews) {
-                  UIView *found = GGFindGhostgramLinkAnchor(sub, depth + 1);
-                  if (found != nil) {
-                      return found;
+          - (UIViewController *)findStarsPurchaseVCInView:(UIView *)view depth:(int)depth {
+              if (view == nil || view.hidden || view.alpha < 0.05 || depth > 7) return nil;
+              UIResponder *resp = [view nextResponder];
+              if (resp != nil && [resp isKindOfClass:[UIViewController class]]) {
+                  NSString *clsName = NSStringFromClass([resp class]);
+                  if (clsName != nil && [clsName rangeOfString:@"StarsPurchaseScreen"].location != NSNotFound) {
+                      return (UIViewController *)resp;
                   }
+              }
+              NSArray<UIView *> *subs = view.subviews;
+              for (NSInteger i = (NSInteger)subs.count - 1; i >= 0; i--) {
+                  UIViewController *found = [self findStarsPurchaseVCInView:subs[i] depth:depth + 1];
+                  if (found != nil) return found;
               }
               return nil;
           }
 
-          static void GGLayoutCreditButtonInScrollView(UIScrollView *scrollView) {
-              if (scrollView == nil || scrollView.window == nil) return;
+          - (UIView *)findGhostgramForumAnchorInView:(UIView *)view depth:(int)depth {
+              if (view == nil || view.hidden || view.alpha < 0.05 || depth > 6 || view.tag == kGGCreditButtonTag) return nil;
+              NSString *accVal = view.accessibilityValue;
+              if (accVal != nil && [accVal rangeOfString:@"@ghostgramforum"].location != NSNotFound) {
+                  return view;
+              }
+              for (UIView *sub in view.subviews) {
+                  UIView *found = [self findGhostgramForumAnchorInView:sub depth:depth + 1];
+                  if (found != nil) return found;
+              }
+              return nil;
+          }
+
+          - (UIScrollView *)enclosingScrollViewForView:(UIView *)view {
+              UIView *cur = view.superview;
+              while (cur != nil) {
+                  if ([cur isKindOfClass:[UIScrollView class]]) {
+                      return (UIScrollView *)cur;
+                  }
+                  cur = cur.superview;
+              }
+              return nil;
+          }
+
+          - (void)ensureCreditButtonBelowAnchor:(UIView *)anchor inScrollView:(UIScrollView *)scrollView {
+              if (anchor == nil || scrollView == nil) return;
               CGFloat cardW = scrollView.bounds.size.width - 32.0;
               if (cardW < 200.0) return;
-
-              UIView *anchor = GGFindGhostgramLinkAnchor(scrollView, 0);
-              if (anchor == nil) {
-                  return;
-              }
 
               CGRect anchorRect = [anchor convertRect:anchor.bounds toView:scrollView];
               CGFloat targetY = CGRectGetMaxY(anchorRect) + 14.0;
@@ -116,7 +165,7 @@ jobs:
                   btn.tag = kGGCreditButtonTag;
                   btn.layer.cornerRadius = 14.0;
                   btn.clipsToBounds = YES;
-                  [btn addTarget:[GGCustomFixHelper shared] action:@selector(openFargoeBin:) forControlEvents:UIControlEventTouchUpInside];
+                  [btn addTarget:self action:@selector(openFargoeBin:) forControlEvents:UIControlEventTouchUpInside];
 
                   UILabel *leftLabel = [[[UILabel alloc] initWithFrame:CGRectZero] autorelease];
                   leftLabel.tag = 101;
@@ -168,63 +217,48 @@ jobs:
               }
           }
 
-          @interface UIView (GGCustomFix)
-          - (void)ggfix_didMoveToWindow;
-          @end
+          - (void)tick:(NSTimer *)timer {
+              @try {
+                  UIWindow *win = GGKeyWindow();
+                  if (win == nil) return;
 
-          @implementation UIView (GGCustomFix)
-
-          - (void)ggfix_didMoveToWindow {
-              [self ggfix_didMoveToWindow];
-              if (self.window == nil) return;
-
-              UIResponder *resp = [self nextResponder];
-              if (resp != nil && [resp isKindOfClass:[UIViewController class]]) {
-                  NSString *clsName = NSStringFromClass([resp class]);
-                  if (clsName != nil && [clsName rangeOfString:@"StarsPurchaseScreen"].location != NSNotFound) {
-                      UIViewController *starsVC = (UIViewController *)resp;
-                      if (objc_getAssociatedObject(starsVC, kGGStarsHandledKey) == nil) {
-                          objc_setAssociatedObject(starsVC, kGGStarsHandledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                          UIWindow *win = [self.window retain];
-                          dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                              UIViewController *hostVC = GGTopMostVC(win);
-                              if (hostVC != nil && ![hostVC isKindOfClass:[UIAlertController class]]) {
-                                  UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"\u041f\u043e\u043a\u0443\u043f\u043a\u0430 \u0437\u0432\u0451\u0437\u0434"
-                                                                                                 message:@"\u0412 sideload-\u0432\u0435\u0440\u0441\u0438\u0438 \u043f\u043e\u043a\u0443\u043f\u043a\u0438 \u0447\u0435\u0440\u0435\u0437 App Store \u043d\u0435\u0434\u043e\u0441\u0442\u0443\u043f\u043d\u044b. \u041a\u0443\u043f\u0438\u0442\u044c \u0437\u0432\u0451\u0437\u0434\u044b \u043c\u043e\u0436\u043d\u043e \u0447\u0435\u0440\u0435\u0437 \u043e\u0444\u0438\u0446\u0438\u0430\u043b\u044c\u043d\u043e\u0433\u043e \u0431\u043e\u0442\u0430 Telegram \u0438\u043b\u0438 Fragment:"
-                                                                                          preferredStyle:UIAlertControllerStyleAlert];
-                                  [alert addAction:[UIAlertAction actionWithTitle:@"\u041a\u0443\u043f\u0438\u0442\u044c \u0447\u0435\u0440\u0435\u0437 @PremiumBot"
-                                                                            style:UIAlertActionStyleDefault
-                                                                          handler:^(UIAlertAction *action) {
-                                      GGOpenURLString(@"ghostgram://resolve?domain=PremiumBot");
-                                  }]];
-                                  [alert addAction:[UIAlertAction actionWithTitle:@"\u041a\u0443\u043f\u0438\u0442\u044c \u0447\u0435\u0440\u0435\u0437 Fragment"
-                                                                            style:UIAlertActionStyleDefault
-                                                                          handler:^(UIAlertAction *action) {
-                                      GGOpenURLString(@"https://fragment.com/stars/buy");
-                                  }]];
-                                  [alert addAction:[UIAlertAction actionWithTitle:@"\u041e\u0442\u043c\u0435\u043d\u0430"
-                                                                            style:UIAlertActionStyleCancel
-                                                                          handler:nil]];
-                                  [hostVC presentViewController:alert animated:YES completion:nil];
-                              }
-                              [win release];
-                          });
+                  // 1. Check for StarsPurchaseScreen
+                  UIViewController *starsVC = [self findStarsPurchaseVCInView:win depth:0];
+                  if (starsVC != nil && objc_getAssociatedObject(starsVC, kGGStarsHandledKey) == nil) {
+                      objc_setAssociatedObject(starsVC, kGGStarsHandledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                      UIViewController *hostVC = GGTopMostVC(win);
+                      if (hostVC != nil && ![hostVC isKindOfClass:[UIAlertController class]]) {
+                          UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"\u041f\u043e\u043a\u0443\u043f\u043a\u0430 \u0437\u0432\u0451\u0437\u0434"
+                                                                                         message:@"\u0412 sideload-\u0432\u0435\u0440\u0441\u0438\u0438 \u043f\u043e\u043a\u0443\u043f\u043a\u0438 \u0447\u0435\u0440\u0435\u0437 App Store \u043d\u0435\u0434\u043e\u0441\u0442\u0443\u043f\u043d\u044b. \u041a\u0443\u043f\u0438\u0442\u044c \u0437\u0432\u0451\u0437\u0434\u044b \u043c\u043e\u0436\u043d\u043e \u0447\u0435\u0440\u0435\u0437 \u043e\u0444\u0438\u0446\u0438\u0430\u043b\u044c\u043d\u043e\u0433\u043e \u0431\u043e\u0442\u0430 Telegram \u0438\u043b\u0438 Fragment:"
+                                                                                  preferredStyle:UIAlertControllerStyleAlert];
+                          [alert addAction:[UIAlertAction actionWithTitle:@"\u041a\u0443\u043f\u0438\u0442\u044c \u0447\u0435\u0440\u0435\u0437 @PremiumBot"
+                                                                    style:UIAlertActionStyleDefault
+                                                                  handler:^(UIAlertAction *action) {
+                              GGOpenURLString(@"ghostgram://resolve?domain=PremiumBot");
+                          }]];
+                          [alert addAction:[UIAlertAction actionWithTitle:@"\u041a\u0443\u043f\u0438\u0442\u044c \u0447\u0435\u0440\u0435\u0437 Fragment"
+                                                                    style:UIAlertActionStyleDefault
+                                                                  handler:^(UIAlertAction *action) {
+                              GGOpenURLString(@"https://fragment.com/stars/buy");
+                          }]];
+                          [alert addAction:[UIAlertAction actionWithTitle:@"\u041e\u0442\u043c\u0435\u043d\u0430"
+                                                                    style:UIAlertActionStyleCancel
+                                                                  handler:nil]];
+                          [hostVC presentViewController:alert animated:YES completion:nil];
                       }
                   }
+
+                  // 2. Check for Settings -> Ghostgram -> Links (@ghostgramforum)
+                  UIView *anchor = [self findGhostgramForumAnchorInView:win depth:0];
+                  if (anchor != nil) {
+                      UIScrollView *sv = [self enclosingScrollViewForView:anchor];
+                      if (sv != nil) {
+                          [self ensureCreditButtonBelowAnchor:anchor inScrollView:sv];
+                      }
+                  }
+              } @catch (NSException *ex) {
+                  // Never crash the host app
               }
-          }
-
-          @end
-
-          @interface UIScrollView (GGCustomFix)
-          - (void)ggfix_layoutSubviews;
-          @end
-
-          @implementation UIScrollView (GGCustomFix)
-
-          - (void)ggfix_layoutSubviews {
-              [self ggfix_layoutSubviews];
-              GGLayoutCreditButtonInScrollView(self);
           }
 
           @end
@@ -232,17 +266,10 @@ jobs:
           __attribute__((constructor))
           static void GGCustomFixInit(void) {
               NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
-              Method origView = class_getInstanceMethod([UIView class], @selector(didMoveToWindow));
-              Method swizView = class_getInstanceMethod([UIView class], @selector(ggfix_didMoveToWindow));
-              if (origView != NULL && swizView != NULL) {
-                  method_exchangeImplementations(origView, swizView);
-              }
-
-              Method origSV = class_getInstanceMethod([UIScrollView class], @selector(layoutSubviews));
-              Method swizSV = class_getInstanceMethod([UIScrollView class], @selector(ggfix_layoutSubviews));
-              if (origSV != NULL && swizSV != NULL) {
-                  method_exchangeImplementations(origSV, swizSV);
-              }
+              [[NSNotificationCenter defaultCenter] addObserver:[GGCustomFixWatcher shared]
+                                                       selector:@selector(startAfterLaunch:)
+                                                           name:UIApplicationDidFinishLaunchingNotification
+                                                         object:nil];
               [pool drain];
           }
           EOF
@@ -253,7 +280,7 @@ jobs:
             -fuse-ld=lld \
             -nodefaultlibs \
             -dynamiclib \
-            -Wl,-install_name,@executable_path/Frameworks/GGCustomFix.dylib \
+            -Wl,-install_name,@rpath/GGCustomFix.dylib \
             -framework Foundation \
             -framework UIKit \
             -framework CoreGraphics \
@@ -266,10 +293,34 @@ jobs:
           /tmp/ldid -S out/GGCustomFix.dylib
           ls -lh out/GGCustomFix.dylib
 
-      - name: Upload GGCustomFix.dylib
-        uses: actions/upload-artifact@v4
-        with:
-          name: GGCustomFix-dylib
-          path: out/GGCustomFix.dylib
-          if-no-files-found: error
-          compression-level: 0
+          curl -fL "https://github.com/FargoeBin/ghostgram/releases/download/ghostgram-v13.1.1-vless-custom-fix-1/Ghostgram_13.1.1_FIXED_vless.ipa" -o orig.ipa
+          python3 - <<'PYEOF'
+          import zipfile
+          dylib_bytes = open("out/GGCustomFix.dylib", "rb").read()
+          target = "Payload/Ghostgram.app/Frameworks/GGCustomFix.dylib"
+          with zipfile.ZipFile("orig.ipa", "r") as zin, zipfile.ZipFile("out/Ghostgram_13.1.1_FIXED_vless.ipa", "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zout:
+              for item in zin.infolist():
+                  if item.filename == target:
+                      continue
+                  zi = zipfile.ZipInfo(item.filename, date_time=item.date_time)
+                  zi.compress_type = item.compress_type
+                  zi.external_attr = item.external_attr
+                  zi.create_system = item.create_system
+                  zout.writestr(zi, zin.read(item.filename))
+              zi = zipfile.ZipInfo(target)
+              zi.compress_type = zipfile.ZIP_DEFLATED
+              zi.create_system = 3
+              zi.external_attr = (0o100755 << 16)
+              zout.writestr(zi, dylib_bytes)
+          PYEOF
+          ls -lh out/Ghostgram_13.1.1_FIXED_vless.ipa
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="ghostgram-v13.1.1-vless-custom-fix-${GITHUB_RUN_NUMBER}"
+          gh release create "$TAG" out/Ghostgram_13.1.1_FIXED_vless.ipa out/GGCustomFix.dylib \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "Ghostgram 13.1.1 (VLESS + Notifications + Stars & @fargoe_bin Fix v${GITHUB_RUN_NUMBER})" \
+            --notes "Zero-swizzle crash-safe GGCustomFix.dylib: fixes Stars purchase via @PremiumBot / Fragment and adds 'Собрал @fargoe_bin' under Settings -> Ghostgram -> Links. Includes VLESS VPN and notification fixes (no ads)."
