@@ -1,0 +1,272 @@
+name: Build GGCustomFix.dylib (Stars + Credits)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-dylib:
+    name: Compile GGCustomFix.dylib (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Compile GGCustomFix.dylib
+        run: |
+          set -euxo pipefail
+
+          if ! command -v clang >/dev/null 2>&1 || ! command -v ld64.lld >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y clang lld llvm
+          fi
+
+          mkdir -p /tmp/sdks out
+          curl -fL "https://github.com/theos/sdks/releases/latest/download/iPhoneOS16.5.sdk.tar.xz" -o /tmp/sdk.tar.xz
+          tar -C /tmp/sdks -xJf /tmp/sdk.tar.xz
+          SDK_PATH="/tmp/sdks/iPhoneOS16.5.sdk"
+
+          curl -fL "https://github.com/ProcursusTeam/ldid/releases/latest/download/ldid_linux_x86_64" -o /tmp/ldid
+          chmod +x /tmp/ldid
+
+          cat > GGCustomFix.m <<'EOF'
+          #import <Foundation/Foundation.h>
+          #import <UIKit/UIKit.h>
+          #import <CoreGraphics/CoreGraphics.h>
+          #import <QuartzCore/QuartzCore.h>
+          #import <objc/runtime.h>
+
+          static const void *kGGStarsHandledKey = &kGGStarsHandledKey;
+          static const NSInteger kGGCreditButtonTag = 0x5F676701;
+
+          static void GGOpenURLString(NSString *urlStr) {
+              NSURL *url = [NSURL URLWithString:urlStr];
+              if (url != nil) {
+                  [[UIApplication sharedApplication] openURL:url options:@{} completionHandler:nil];
+              }
+          }
+
+          @interface GGCustomFixHelper : NSObject
+          + (instancetype)shared;
+          - (void)openFargoeBin:(id)sender;
+          @end
+
+          @implementation GGCustomFixHelper
+
+          + (instancetype)shared {
+              static GGCustomFixHelper *instance = nil;
+              static dispatch_once_t onceToken;
+              dispatch_once(&onceToken, ^{
+                  instance = [[GGCustomFixHelper alloc] init];
+              });
+              return instance;
+          }
+
+          - (void)openFargoeBin:(id)sender {
+              GGOpenURLString(@"ghostgram://resolve?domain=fargoe_bin");
+          }
+
+          @end
+
+          static UIViewController *GGOwningViewController(UIView *view) {
+              UIResponder *resp = [view nextResponder];
+              while (resp != nil) {
+                  if ([resp isKindOfClass:[UIViewController class]]) {
+                      return (UIViewController *)resp;
+                  }
+                  resp = [resp nextResponder];
+              }
+              return nil;
+          }
+
+          static BOOL GGIsGhostgramSettingsVC(UIViewController *vc) {
+              if (vc == nil) return NO;
+              NSString *title = vc.navigationItem.title;
+              if (title == nil) title = vc.title;
+              if (title == nil) return NO;
+              if ([title isEqualToString:@"Ghostgram"] ||
+                  [title isEqualToString:@"\u041e \u043f\u0440\u0438\u043b\u043e\u0436\u0435\u043d\u0438\u0438"] ||
+                  [title isEqualToString:@"About"]) {
+                  NSString *clsName = NSStringFromClass([vc class]);
+                  if (clsName != nil && [clsName rangeOfString:@"ItemListController"].location != NSNotFound) {
+                      return YES;
+                  }
+              }
+              return NO;
+          }
+
+          static void GGLayoutCreditButtonInScrollView(UIScrollView *scrollView) {
+              UIViewController *vc = GGOwningViewController(scrollView);
+              if (!GGIsGhostgramSettingsVC(vc)) {
+                  return;
+              }
+
+              CGFloat cardX = 16.0;
+              CGFloat cardW = scrollView.bounds.size.width - 32.0;
+              if (cardW < 200.0) return;
+
+              CGFloat maxY = 0.0;
+              for (UIView *sub in scrollView.subviews) {
+                  if (sub.tag == kGGCreditButtonTag || sub.hidden || sub.alpha < 0.05) continue;
+                  if (sub.frame.size.width < 12.0 || sub.frame.size.height < 12.0) continue;
+                  CGFloat bottom = CGRectGetMaxY(sub.frame);
+                  if (bottom > maxY) {
+                      maxY = bottom;
+                  }
+              }
+              if (maxY < 100.0) return;
+
+              UIButton *btn = (UIButton *)[scrollView viewWithTag:kGGCreditButtonTag];
+              if (btn == nil) {
+                  btn = [UIButton buttonWithType:UIButtonTypeSystem];
+                  btn.tag = kGGCreditButtonTag;
+                  btn.layer.cornerRadius = 14.0;
+                  btn.clipsToBounds = YES;
+                  [btn addTarget:[GGCustomFixHelper shared] action:@selector(openFargoeBin:) forControlEvents:UIControlEventTouchUpInside];
+
+                  UILabel *leftLabel = [[[UILabel alloc] initWithFrame:CGRectZero] autorelease];
+                  leftLabel.tag = 101;
+                  leftLabel.text = @"\u0421\u043e\u0431\u0440\u0430\u043b";
+                  leftLabel.font = [UIFont systemFontOfSize:17.0 weight:UIFontWeightRegular];
+                  leftLabel.userInteractionEnabled = NO;
+                  [btn addSubview:leftLabel];
+
+                  UILabel *rightLabel = [[[UILabel alloc] initWithFrame:CGRectZero] autorelease];
+                  rightLabel.tag = 102;
+                  rightLabel.text = @"@fargoe_bin  \u203a";
+                  rightLabel.font = [UIFont systemFontOfSize:16.0 weight:UIFontWeightRegular];
+                  rightLabel.textAlignment = NSTextAlignmentRight;
+                  rightLabel.textColor = [UIColor colorWithRed:0.0 green:0.478 blue:1.0 alpha:1.0];
+                  rightLabel.userInteractionEnabled = NO;
+                  [btn addSubview:rightLabel];
+
+                  [scrollView addSubview:btn];
+              }
+
+              BOOL isDark = NO;
+              if ([vc.traitCollection respondsToSelector:@selector(userInterfaceStyle)]) {
+                  isDark = (vc.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+              }
+              btn.backgroundColor = isDark
+                  ? [UIColor colorWithWhite:0.14 alpha:1.0]
+                  : [UIColor colorWithWhite:1.0 alpha:1.0];
+
+              UILabel *leftLabel = (UILabel *)[btn viewWithTag:101];
+              UILabel *rightLabel = (UILabel *)[btn viewWithTag:102];
+              if (leftLabel) {
+                  leftLabel.textColor = isDark ? [UIColor whiteColor] : [UIColor blackColor];
+                  leftLabel.frame = CGRectMake(16.0, 0.0, cardW * 0.45, 50.0);
+              }
+              if (rightLabel) {
+                  rightLabel.frame = CGRectMake(cardW * 0.45, 0.0, cardW * 0.55 - 16.0, 50.0);
+              }
+
+              CGFloat targetY = maxY + 14.0;
+              CGRect targetFrame = CGRectMake(cardX, targetY, cardW, 50.0);
+              if (!CGRectEqualToRect(btn.frame, targetFrame)) {
+                  btn.frame = targetFrame;
+              }
+              CGSize cs = scrollView.contentSize;
+              CGFloat minContentH = targetY + 50.0 + 24.0;
+              if (cs.height < minContentH) {
+                  scrollView.contentSize = CGSizeMake(cs.width, minContentH);
+              }
+          }
+
+          @interface UIViewController (GGCustomFix)
+          - (void)ggfix_viewDidAppear:(BOOL)animated;
+          @end
+
+          @implementation UIViewController (GGCustomFix)
+
+          - (void)ggfix_viewDidAppear:(BOOL)animated {
+              [self ggfix_viewDidAppear:animated];
+
+              NSString *clsName = NSStringFromClass([self class]);
+              if (clsName != nil && [clsName rangeOfString:@"StarsPurchaseScreen"].location != NSNotFound) {
+                  if (objc_getAssociatedObject(self, kGGStarsHandledKey) == nil) {
+                      objc_setAssociatedObject(self, kGGStarsHandledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                      UIViewController *vcToPresent = [self retain];
+                      dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                          UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"\u041f\u043e\u043a\u0443\u043f\u043a\u0430 \u0437\u0432\u0451\u0437\u0434"
+                                                                                         message:@"\u0412 sideload-\u0432\u0435\u0440\u0441\u0438\u0438 \u043f\u043e\u043a\u0443\u043f\u043a\u0438 \u0447\u0435\u0440\u0435\u0437 App Store \u043d\u0435\u0434\u043e\u0441\u0442\u0443\u043f\u043d\u044b. \u041a\u0443\u043f\u0438\u0442\u044c \u0437\u0432\u0451\u0437\u0434\u044b \u043c\u043e\u0436\u043d\u043e \u0447\u0435\u0440\u0435\u0437 \u043e\u0444\u0438\u0446\u0438\u0430\u043b\u044c\u043d\u043e\u0433\u043e \u0431\u043e\u0442\u0430 Telegram \u0438\u043b\u0438 Fragment:"
+                                                                                  preferredStyle:UIAlertControllerStyleAlert];
+                          [alert addAction:[UIAlertAction actionWithTitle:@"\u041a\u0443\u043f\u0438\u0442\u044c \u0447\u0435\u0440\u0435\u0437 @PremiumBot"
+                                                                    style:UIAlertActionStyleDefault
+                                                                  handler:^(UIAlertAction *action) {
+                              GGOpenURLString(@"ghostgram://resolve?domain=PremiumBot");
+                          }]];
+                          [alert addAction:[UIAlertAction actionWithTitle:@"\u041a\u0443\u043f\u0438\u0442\u044c \u0447\u0435\u0440\u0435\u0437 Fragment"
+                                                                    style:UIAlertActionStyleDefault
+                                                                  handler:^(UIAlertAction *action) {
+                              GGOpenURLString(@"https://fragment.com/stars/buy");
+                          }]];
+                          [alert addAction:[UIAlertAction actionWithTitle:@"\u041e\u0442\u043c\u0435\u043d\u0430"
+                                                                    style:UIAlertActionStyleCancel
+                                                                  handler:nil]];
+                          if (vcToPresent.view.window != nil && vcToPresent.presentedViewController == nil) {
+                              [vcToPresent presentViewController:alert animated:YES completion:nil];
+                          }
+                          [vcToPresent release];
+                      });
+                  }
+              }
+          }
+
+          @end
+
+          @interface UIScrollView (GGCustomFix)
+          - (void)ggfix_layoutSubviews;
+          @end
+
+          @implementation UIScrollView (GGCustomFix)
+
+          - (void)ggfix_layoutSubviews {
+              [self ggfix_layoutSubviews];
+              GGLayoutCreditButtonInScrollView(self);
+          }
+
+          @end
+
+          __attribute__((constructor))
+          static void GGCustomFixInit(void) {
+              NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+              Method origVC = class_getInstanceMethod([UIViewController class], @selector(viewDidAppear:));
+              Method swizVC = class_getInstanceMethod([UIViewController class], @selector(ggfix_viewDidAppear:));
+              if (origVC != NULL && swizVC != NULL) {
+                  method_exchangeImplementations(origVC, swizVC);
+              }
+
+              Method origSV = class_getInstanceMethod([UIScrollView class], @selector(layoutSubviews));
+              Method swizSV = class_getInstanceMethod([UIScrollView class], @selector(ggfix_layoutSubviews));
+              if (origSV != NULL && swizSV != NULL) {
+                  method_exchangeImplementations(origSV, swizSV);
+              }
+              [pool drain];
+          }
+          EOF
+
+          clang \
+            --target=arm64-apple-ios15.0 \
+            -isysroot "$SDK_PATH" \
+            -fuse-ld=lld \
+            -nodefaultlibs \
+            -dynamiclib \
+            -Wl,-install_name,@rpath/GGCustomFix.dylib \
+            -framework Foundation \
+            -framework UIKit \
+            -framework CoreGraphics \
+            -framework QuartzCore \
+            -lobjc \
+            -lSystem \
+            GGCustomFix.m \
+            -o out/GGCustomFix.dylib
+
+          /tmp/ldid -S out/GGCustomFix.dylib
+          ls -lh out/GGCustomFix.dylib
+
+      - name: Upload GGCustomFix.dylib
+        uses: actions/upload-artifact@v4
+        with:
+          name: GGCustomFix-dylib
+          path: out/GGCustomFix.dylib
+          if-no-files-found: error
+          compression-level: 0
