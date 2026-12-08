@@ -13,7 +13,7 @@ jobs:
     timeout-minutes: 10
 
     steps:
-      - name: Compile KometYaqinMod.dylib v3 and repack Max Yaqin IPA
+      - name: Compile KometYaqinMod.dylib v4 (Komet + Liquid Glass + Full Telegram Design)
         run: |
           set -euxo pipefail
 
@@ -40,7 +40,7 @@ jobs:
           #import <math.h>
 
           // ============================================================================
-          // KometYaqinMod v3 — Verified against Max Yaqin 1.3.0 & KometTeam/Komet
+          // KometYaqinMod v4 — Komet Mod + Native Liquid Glass + Full Telegram iOS Design
           // ============================================================================
 
           static NSString * const kKometViewDeleted     = @"komet_yaqin_view_deleted";
@@ -50,6 +50,7 @@ jobs:
           static NSString * const kKometAntiRead        = @"komet_yaqin_anti_read";
           static NSString * const kKometGhostStories    = @"komet_yaqin_ghost_stories";
           static NSString * const kKometLiquidTabBar    = @"komet_yaqin_liquid_tabbar";
+          static NSString * const kKometTelegramDesign  = @"komet_yaqin_telegram_design";
 
           static NSString * const kKometDeletedIdsKey   = @"komet_yaqin_deleted_ids_v2";
           static NSString * const kKometDeletedTsKey    = @"komet_yaqin_deleted_ts_v2";
@@ -58,9 +59,10 @@ jobs:
           static NSString * const kKometDeletedMarker   = @"\u200B\u2063";
           static const NSInteger  kKometTrashIconTag    = 0x4B4D7472;
           static const NSInteger  kKometHeaderBtnTag    = 0x4B4D6862;
-          static const void      *kKometDesiredHiddenKey = &kKometDesiredHiddenKey;
+          static const NSInteger  kKometTgWallpaperTag  = 0x54477770;
+          static const void      *kKometDesiredHiddenKey  = &kKometDesiredHiddenKey;
           static const void      *kKometNavBtnInjectedKey = &kKometNavBtnInjectedKey;
-          static const void      *kKometCellIsDeletedKey = &kKometCellIsDeletedKey;
+          static const void      *kKometCellIsDeletedKey  = &kKometCellIsDeletedKey;
 
           static NSMutableSet<NSString *> *gDeletedIds = nil;
           static NSMutableSet<NSNumber *> *gDeletedMsTimestamps = nil;
@@ -75,6 +77,63 @@ jobs:
           @interface KometYAQINMessageTextDecl : NSObject
           - (instancetype)initWithText:(NSString *)text elements:(NSArray *)elements;
           @end
+
+          // ============================================================================
+          // Telegram iOS Color Palette Helpers (Day & Classic Night)
+          // ============================================================================
+
+          static BOOL TgIsDark(UIView *view) {
+              if (view && [view respondsToSelector:@selector(traitCollection)]) {
+                  return view.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+              }
+              return [UIScreen mainScreen].traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+          }
+
+          static UIColor *TgRGB(CGFloat r, CGFloat g, CGFloat b, CGFloat a) {
+              return [UIColor colorWithRed:r/255.0 green:g/255.0 blue:b/255.0 alpha:a];
+          }
+
+          static UIColor *TgAccentBlue(BOOL dark) {
+              return dark ? TgRGB(106, 179, 243, 1.0) : TgRGB(0, 122, 255, 1.0); // #6AB3F3 / #007AFF
+          }
+
+          static UIColor *TgDynamicAccentBlue(void) {
+              return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
+                  return TgAccentBlue(tc.userInterfaceStyle == UIUserInterfaceStyleDark);
+              }];
+          }
+
+          static UIColor *TgListBg(BOOL dark) {
+              return dark ? TgRGB(23, 33, 43, 1.0) : TgRGB(255, 255, 255, 1.0); // #17212B / #FFFFFF
+          }
+
+          static UIColor *TgGroupedBg(BOOL dark) {
+              return dark ? TgRGB(14, 22, 33, 1.0) : TgRGB(242, 242, 247, 1.0); // #0E1621 / #F2F2F7
+          }
+
+          static UIColor *TgSeparator(BOOL dark) {
+              return dark ? TgRGB(14, 22, 33, 1.0) : TgRGB(227, 227, 232, 1.0);
+          }
+
+          static UIColor *TgNavBarBg(BOOL dark) {
+              return dark ? TgRGB(23, 33, 43, 0.94) : TgRGB(247, 247, 247, 0.94);
+          }
+
+          static UIColor *TgIncomingBubble(BOOL dark) {
+              return dark ? TgRGB(24, 37, 51, 1.0) : TgRGB(255, 255, 255, 1.0); // #182533 / #FFFFFF
+          }
+
+          static UIColor *TgOutgoingBubbleSolid(BOOL dark) {
+              return dark ? TgRGB(43, 82, 120, 1.0) : TgRGB(0, 122, 255, 1.0); // #2B5278 / #007AFF
+          }
+
+          static UIColor *TgInputFieldBg(BOOL dark) {
+              return dark ? TgRGB(23, 33, 43, 1.0) : TgRGB(255, 255, 255, 1.0);
+          }
+
+          static UIColor *TgInputFieldBorder(BOOL dark) {
+              return dark ? TgRGB(36, 52, 71, 1.0) : TgRGB(209, 209, 214, 1.0);
+          }
 
           static BOOL KometBool(NSString *key, BOOL defaultVal) {
               NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
@@ -218,7 +277,7 @@ jobs:
           }
 
           // ============================================================================
-          // 1. Komet Settings ViewController (Native UITableViewStyleInsetGrouped)
+          // 1. Komet Settings ViewController (Telegram Settings Style)
           // ============================================================================
 
           @interface KometSettingsViewController : UITableViewController
@@ -236,6 +295,11 @@ jobs:
 
           - (void)viewDidLoad {
               [super viewDidLoad];
+              BOOL dark = TgIsDark(self.view);
+              if (KometBool(kKometTelegramDesign, YES)) {
+                  self.tableView.backgroundColor = TgGroupedBg(dark);
+                  self.navigationController.navigationBar.tintColor = TgAccentBlue(dark);
+              }
               self.navigationItem.rightBarButtonItem = [[[UIBarButtonItem alloc]
                   initWithBarButtonSystemItem:UIBarButtonSystemItemDone
                                        target:self
@@ -254,7 +318,7 @@ jobs:
               switch (section) {
                   case 0: return @"\u0421\u043e\u043e\u0431\u0449\u0435\u043d\u0438\u044f";
                   case 1: return @"Ghost Mode / \u041f\u0440\u0438\u0432\u0430\u0442\u043d\u043e\u0441\u0442\u044c";
-                  case 2: return @"\u0418\u043d\u0442\u0435\u0440\u0444\u0435\u0439\u0441";
+                  case 2: return @"\u0414\u0438\u0437\u0430\u0439\u043d \u0438 \u0438\u043d\u0442\u0435\u0440\u0444\u0435\u0439\u0441";
                   default: return @"\u041e \u043c\u043e\u0434\u0435";
               }
           }
@@ -263,7 +327,7 @@ jobs:
               switch (section) {
                   case 0: return 3;
                   case 1: return 3;
-                  case 2: return 1;
+                  case 2: return 2;
                   default: return 1;
               }
           }
@@ -277,6 +341,7 @@ jobs:
                   case 201: KometSetBool(kKometAntiRead, sw.isOn); break;
                   case 202: KometSetBool(kKometGhostStories, sw.isOn); break;
                   case 300: KometSetBool(kKometLiquidTabBar, sw.isOn); break;
+                  case 301: KometSetBool(kKometTelegramDesign, sw.isOn); break;
                   default: break;
               }
           }
@@ -299,6 +364,10 @@ jobs:
                   cell.detailTextLabel.numberOfLines = 2;
                   cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
               }
+              BOOL dark = TgIsDark(tableView);
+              if (KometBool(kKometTelegramDesign, YES)) {
+                  cell.backgroundColor = TgListBg(dark);
+              }
               cell.accessoryView = nil;
               cell.accessoryType = UITableViewCellAccessoryNone;
 
@@ -306,7 +375,7 @@ jobs:
                   cell.selectionStyle = UITableViewCellSelectionStyleDefault;
                   cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
                   cell.textLabel.text = @"\u0421\u043e\u0431\u0440\u0430\u043b @fargoe_bin";
-                  cell.detailTextLabel.text = @"Komet Mod v3 (KometTeam/Komet) + Native Liquid Glass";
+                  cell.detailTextLabel.text = @"Komet Mod v4 \u00b7 Telegram iOS Design + Native Liquid Glass";
                   return cell;
               }
 
@@ -351,10 +420,17 @@ jobs:
                       tag = 202;
                   }
               } else {
-                  title = @"Liquid Glass TabBar";
-                  sub = @"\u041d\u0430\u0442\u0438\u0432\u043d\u044b\u0439 \u0441\u0442\u0435\u043a\u043b\u044f\u043d\u043d\u044b\u0439 \u0442\u0430\u0431\u0431\u0430\u0440 iOS 26/27 (\u043f\u0435\u0440\u0435\u0437\u0430\u043f\u0443\u0441\u043a)";
-                  val = KometBool(kKometLiquidTabBar, YES);
-                  tag = 300;
+                  if (indexPath.row == 0) {
+                      title = @"\u0414\u0438\u0437\u0430\u0439\u043d Telegram iOS";
+                      sub = @"\u041f\u0430\u043b\u0438\u0442\u0440\u0430, \u043f\u0443\u0437\u044b\u0440\u0438, \u0444\u043e\u043d \u0447\u0430\u0442\u043e\u0432, \u043f\u0430\u043d\u0435\u043b\u044c \u0432\u0432\u043e\u0434\u0430 \u0438 \u0438\u043a\u043e\u043d\u043a\u0438 Telegram";
+                      val = KometBool(kKometTelegramDesign, YES);
+                      tag = 301;
+                  } else {
+                      title = @"Liquid Glass TabBar";
+                      sub = @"\u041d\u0430\u0442\u0438\u0432\u043d\u044b\u0439 \u0441\u0442\u0435\u043a\u043b\u044f\u043d\u043d\u044b\u0439 \u0442\u0430\u0431\u0431\u0430\u0440 iOS 26/27 (\u043f\u0435\u0440\u0435\u0437\u0430\u043f\u0443\u0441\u043a)";
+                      val = KometBool(kKometLiquidTabBar, YES);
+                      tag = 300;
+                  }
               }
 
               cell.textLabel.text = title;
@@ -362,6 +438,7 @@ jobs:
               UISwitch *sw = [[[UISwitch alloc] init] autorelease];
               sw.on = val;
               sw.tag = tag;
+              sw.onTintColor = TgAccentBlue(dark);
               [sw addTarget:self action:@selector(switchChanged:) forControlEvents:UIControlEventValueChanged];
               cell.accessoryView = sw;
               return cell;
@@ -415,12 +492,20 @@ jobs:
           @end
 
           // ============================================================================
-          // 2. Inject Komet Mod Button Directly Inside _TtC10SettingsUI18SettingsHeaderView
-          //    + Owning UIViewController's Navigation Bar
+          // 2. Settings Header Injection + Telegram Settings Styling
           // ============================================================================
 
           static void KometAttachButtonToSettingsHeader(UIView *headerView) {
               if (headerView == nil) return;
+              BOOL dark = TgIsDark(headerView);
+              UIColor *accent = TgAccentBlue(dark);
+
+              if (KometBool(kKometTelegramDesign, YES)) {
+                  if ([headerView.superview isKindOfClass:[UICollectionView class]]) {
+                      headerView.superview.backgroundColor = TgGroupedBg(dark);
+                  }
+              }
+
               UIButton *btn = (UIButton *)[headerView viewWithTag:kKometHeaderBtnTag];
               if (btn == nil) {
                   btn = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -429,14 +514,15 @@ jobs:
                   UIImage *img = [UIImage systemImageNamed:@"sparkles"];
                   if (img) [btn setImage:img forState:UIControlStateNormal];
                   btn.titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
-                  btn.backgroundColor = [[UIColor systemBlueColor] colorWithAlphaComponent:0.15];
-                  btn.tintColor = [UIColor systemBlueColor];
                   btn.layer.cornerRadius = 15.0;
                   btn.clipsToBounds = YES;
                   btn.contentEdgeInsets = UIEdgeInsetsMake(5.0, 10.0, 5.0, 10.0);
                   [btn addTarget:[KometMenuLauncher shared] action:@selector(openKometSettings:) forControlEvents:UIControlEventTouchUpInside];
                   [headerView addSubview:btn];
               }
+              btn.backgroundColor = [accent colorWithAlphaComponent:0.15];
+              btn.tintColor = accent;
+
               CGFloat w = headerView.bounds.size.width;
               if (w > 140.0) {
                   [btn sizeToFit];
@@ -446,11 +532,13 @@ jobs:
                   [headerView bringSubviewToFront:btn];
               }
 
-              // Also inject into owning UIViewController's navigationItem once mounted
               UIResponder *resp = headerView.nextResponder;
               while (resp != nil) {
                   if ([resp isKindOfClass:[UIViewController class]]) {
                       UIViewController *vc = (UIViewController *)resp;
+                      if (KometBool(kKometTelegramDesign, YES)) {
+                          vc.view.backgroundColor = TgGroupedBg(dark);
+                      }
                       if (objc_getAssociatedObject(vc, kKometNavBtnInjectedKey) == nil) {
                           objc_setAssociatedObject(vc, kKometNavBtnInjectedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                           UIImage *spark = [UIImage systemImageNamed:@"sparkles"];
@@ -481,9 +569,7 @@ jobs:
 
           static id Hook_SettingsHeaderInit(id self, SEL _cmd, CGRect frame) {
               id res = ((id (*)(id, SEL, CGRect))gOrigSettingsHeaderInit)(self, _cmd, frame);
-              if (res) {
-                  KometAttachButtonToSettingsHeader((UIView *)res);
-              }
+              if (res) KometAttachButtonToSettingsHeader((UIView *)res);
               return res;
           }
 
@@ -504,7 +590,205 @@ jobs:
           }
 
           // ============================================================================
-          // 3. Anti-Delete Persistence (Live Delete + YapDatabase History Sync Protection)
+          // 3. Full Telegram iOS Design Hooks
+          //    - Chat Wallpaper (Day pastel green-blue / Classic Night #0E1621)
+          //    - Outgoing & Incoming Message Bubbles (GradientBubbleView + BubbleView)
+          //    - Chat List Cells (Telegram Night #17212B / Day #FFFFFF + inset separators)
+          //    - Navigation Bars (MaterialNavigationBar + NavigationBar)
+          //    - Input Bar (YAQINInputIslandView + YAQINInputView pill & Telegram Blue)
+          // ============================================================================
+
+          static IMP gOrigHistColLayout = NULL;
+          static IMP gOrigGradBubbleLayout = NULL;
+          static IMP gOrigBubbleLayout = NULL;
+          static IMP gOrigChatCellLayout = NULL;
+          static IMP gOrigMatNavLayout = NULL;
+          static IMP gOrigStdNavLayout = NULL;
+          static IMP gOrigInputIslandLayout = NULL;
+          static IMP gOrigInputViewLayout = NULL;
+
+          static void Hook_HistoryCollectionLayout(id self, SEL _cmd) {
+              ((void (*)(id, SEL))gOrigHistColLayout)(self, _cmd);
+              if (!KometBool(kKometTelegramDesign, YES)) return;
+
+              UICollectionView *cv = (UICollectionView *)self;
+              BOOL dark = TgIsDark(cv);
+              cv.backgroundColor = [UIColor clearColor];
+
+              UIView *bg = cv.backgroundView;
+              if (bg == nil || bg.tag != kKometTgWallpaperTag) {
+                  bg = [[[UIView alloc] initWithFrame:cv.bounds] autorelease];
+                  bg.tag = kKometTgWallpaperTag;
+                  bg.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+                  CAGradientLayer *grad = [CAGradientLayer layer];
+                  grad.name = @"KometTgWallpaperGrad";
+                  grad.startPoint = CGPointMake(0.0, 0.0);
+                  grad.endPoint = CGPointMake(1.0, 1.0);
+                  [bg.layer insertSublayer:grad atIndex:0];
+                  cv.backgroundView = bg;
+              }
+              bg.frame = cv.bounds;
+              for (CALayer *l in bg.layer.sublayers) {
+                  if ([l isKindOfClass:[CAGradientLayer class]] && [l.name isEqualToString:@"KometTgWallpaperGrad"]) {
+                      CAGradientLayer *grad = (CAGradientLayer *)l;
+                      grad.frame = bg.bounds;
+                      if (dark) {
+                          // Telegram Classic Night Wallpaper
+                          grad.colors = @[
+                              (id)TgRGB(14, 22, 33, 1.0).CGColor,
+                              (id)TgRGB(18, 28, 42, 1.0).CGColor,
+                              (id)TgRGB(13, 21, 32, 1.0).CGColor
+                          ];
+                      } else {
+                          // Telegram Classic Day Pastel Wallpaper
+                          grad.colors = @[
+                              (id)TgRGB(219, 221, 205, 1.0).CGColor,
+                              (id)TgRGB(200, 223, 194, 1.0).CGColor,
+                              (id)TgRGB(210, 227, 206, 1.0).CGColor,
+                              (id)TgRGB(185, 213, 192, 1.0).CGColor
+                          ];
+                      }
+                      break;
+                  }
+              }
+          }
+
+          static void Hook_GradBubbleLayout(id self, SEL _cmd) {
+              ((void (*)(id, SEL))gOrigGradBubbleLayout)(self, _cmd);
+              if (!KometBool(kKometTelegramDesign, YES)) return;
+
+              UIView *v = (UIView *)self;
+              BOOL dark = TgIsDark(v);
+              if ([v.layer isKindOfClass:[CAGradientLayer class]]) {
+                  CAGradientLayer *gl = (CAGradientLayer *)v.layer;
+                  gl.startPoint = CGPointMake(0.0, 0.0);
+                  gl.endPoint = CGPointMake(1.0, 1.0);
+                  if (dark) {
+                      // Telegram Night Outgoing Blue (#2B5278 -> #1F3E5C)
+                      gl.colors = @[
+                          (id)TgRGB(43, 82, 120, 1.0).CGColor,
+                          (id)TgRGB(35, 69, 102, 1.0).CGColor,
+                          (id)TgRGB(30, 60, 90, 1.0).CGColor
+                      ];
+                  } else {
+                      // Telegram iOS Modern Outgoing Blue (#007AFF -> #2AABEE)
+                      gl.colors = @[
+                          (id)TgRGB(0, 122, 255, 1.0).CGColor,
+                          (id)TgRGB(30, 148, 245, 1.0).CGColor,
+                          (id)TgRGB(42, 171, 238, 1.0).CGColor
+                      ];
+                  }
+              }
+              v.layer.shadowColor = [UIColor blackColor].CGColor;
+              v.layer.shadowOpacity = dark ? 0.14f : 0.08f;
+              v.layer.shadowRadius = 2.0f;
+              v.layer.shadowOffset = CGSizeMake(0.0, 1.0);
+          }
+
+          static void Hook_BubbleLayout(id self, SEL _cmd) {
+              ((void (*)(id, SEL))gOrigBubbleLayout)(self, _cmd);
+              if (!KometBool(kKometTelegramDesign, YES)) return;
+
+              UIView *v = (UIView *)self;
+              BOOL dark = TgIsDark(v);
+              BOOL isOutgoing = NO;
+              UIView *cur = v.superview;
+              while (cur != nil) {
+                  if (gMessageCellClass != Nil && [cur isKindOfClass:gMessageCellClass]) {
+                      UICollectionViewCell *cell = (UICollectionViewCell *)cur;
+                      CGRect r = [v convertRect:v.bounds toView:cell.contentView];
+                      CGFloat leftGap = CGRectGetMinX(r);
+                      CGFloat rightGap = cell.contentView.bounds.size.width - CGRectGetMaxX(r);
+                      if (rightGap + 8.0 < leftGap) {
+                          isOutgoing = YES;
+                      }
+                      break;
+                  }
+                  cur = cur.superview;
+              }
+              if ([v.layer isKindOfClass:[CAShapeLayer class]]) {
+                  CAShapeLayer *sl = (CAShapeLayer *)v.layer;
+                  sl.fillColor = isOutgoing ? TgOutgoingBubbleSolid(dark).CGColor : TgIncomingBubble(dark).CGColor;
+              }
+              v.layer.shadowColor = [UIColor blackColor].CGColor;
+              v.layer.shadowOpacity = dark ? 0.12f : 0.07f;
+              v.layer.shadowRadius = 2.0f;
+              v.layer.shadowOffset = CGSizeMake(0.0, 1.0);
+          }
+
+          static void Hook_ChatCellLayout(id self, SEL _cmd) {
+              ((void (*)(id, SEL))gOrigChatCellLayout)(self, _cmd);
+              if (!KometBool(kKometTelegramDesign, YES)) return;
+
+              UITableViewCell *cell = (UITableViewCell *)self;
+              BOOL dark = TgIsDark(cell);
+              UIColor *bg = TgListBg(dark);
+              cell.backgroundColor = bg;
+              cell.contentView.backgroundColor = bg;
+              cell.tintColor = TgAccentBlue(dark);
+
+              UIView *sv = cell.superview;
+              while (sv != nil && ![sv isKindOfClass:[UITableView class]]) {
+                  sv = sv.superview;
+              }
+              if ([sv isKindOfClass:[UITableView class]]) {
+                  UITableView *tv = (UITableView *)sv;
+                  tv.backgroundColor = bg;
+                  tv.separatorColor = TgSeparator(dark);
+                  tv.separatorInset = UIEdgeInsetsMake(0.0, 76.0, 0.0, 0.0);
+              }
+          }
+
+          static void KometStyleTelegramNavBar(UIView *navBar) {
+              if (navBar == nil || !KometBool(kKometTelegramDesign, YES)) return;
+              BOOL dark = TgIsDark(navBar);
+              navBar.tintColor = TgAccentBlue(dark);
+              if (navBar.backgroundColor != nil && ![navBar.backgroundColor isEqual:[UIColor clearColor]]) {
+                  navBar.backgroundColor = TgNavBarBg(dark);
+              }
+          }
+
+          static void Hook_MatNavLayout(id self, SEL _cmd) {
+              ((void (*)(id, SEL))gOrigMatNavLayout)(self, _cmd);
+              KometStyleTelegramNavBar((UIView *)self);
+          }
+
+          static void Hook_StdNavLayout(id self, SEL _cmd) {
+              ((void (*)(id, SEL))gOrigStdNavLayout)(self, _cmd);
+              KometStyleTelegramNavBar((UIView *)self);
+          }
+
+          static void KometStyleTelegramInputBar(UIView *inputBar) {
+              if (inputBar == nil || !KometBool(kKometTelegramDesign, YES)) return;
+              BOOL dark = TgIsDark(inputBar);
+              inputBar.tintColor = TgAccentBlue(dark);
+              for (UIView *sub in inputBar.subviews) {
+                  if ([sub isKindOfClass:[UITextView class]]) {
+                      sub.backgroundColor = TgInputFieldBg(dark);
+                      sub.layer.cornerRadius = 18.0;
+                      sub.layer.borderWidth = 0.5;
+                      sub.layer.borderColor = TgInputFieldBorder(dark).CGColor;
+                  }
+              }
+          }
+
+          static void Hook_InputIslandLayout(id self, SEL _cmd) {
+              ((void (*)(id, SEL))gOrigInputIslandLayout)(self, _cmd);
+              KometStyleTelegramInputBar((UIView *)self);
+          }
+
+          static void Hook_InputViewLayout(id self, SEL _cmd) {
+              if (gOrigInputViewLayout) {
+                  ((void (*)(id, SEL))gOrigInputViewLayout)(self, _cmd);
+              } else {
+                  struct objc_super sup = { self, class_getSuperclass(object_getClass(self)) };
+                  ((void (*)(struct objc_super *, SEL))objc_msgSendSuper)(&sup, _cmd);
+              }
+              KometStyleTelegramInputBar((UIView *)self);
+          }
+
+          // ============================================================================
+          // 4. Anti-Delete Persistence (Live Delete + YapDatabase History Sync Protection)
           // ============================================================================
 
           static IMP gOrigMsgsDeleted = NULL;
@@ -572,7 +856,7 @@ jobs:
                       if (obj != nil && [obj isKindOfClass:gYAQINMessageClass]) {
                           KometMarkMessageIdDeleted(key);
                           KometMarkMessageObjectDeleted(obj);
-                          return; // Keep deleted message in YapDatabase across re-entry & restarts!
+                          return;
                       }
                   }
               }
@@ -605,7 +889,7 @@ jobs:
           }
 
           // ============================================================================
-          // 4. YAQINMessage Hooks: Init(REMOVED), Merge(Edit History), messageText, timestamp
+          // 5. YAQINMessage Hooks: Init(REMOVED), Merge(Edit History), messageText, timestamp
           // ============================================================================
 
           static IMP gOrigMsgInitDict = NULL;
@@ -643,7 +927,6 @@ jobs:
 
           static void Hook_MsgMerge(id self, SEL _cmd, id serverMsg, BOOL updateReactions) {
               if (serverMsg != nil) {
-                  // If server reports this message as REMOVED/deleted, preserve local copy
                   if (KometBool(kKometViewDeleted, YES) && KometIsMessageObjectDeleted(serverMsg)) {
                       KometMarkMessageObjectDeleted(self);
                       return;
@@ -717,7 +1000,7 @@ jobs:
           }
 
           // ============================================================================
-          // 5. NSDateFormatter: Full HH:mm:ss + Invisible Deleted Marker on Deleted Dates
+          // 6. NSDateFormatter: Full HH:mm:ss + Invisible Deleted Marker on Deleted Dates
           // ============================================================================
 
           static IMP gOrigDateStringFromDate = NULL;
@@ -748,8 +1031,7 @@ jobs:
           }
 
           // ============================================================================
-          // 6. Visual Deleted Message Styling (Semi-transparent + Trash Icon Right of Time)
-          //    Works with Yaqin's custom _TtC10YAQINUIKit13TextFrameView (NSLayoutManager)
+          // 7. Visual Deleted Message Styling (Semi-transparent + Trash Icon Right of Time)
           // ============================================================================
 
           static UIView *KometFindSubviewOfClass(UIView *root, Class targetCls, int depth) {
@@ -799,8 +1081,7 @@ jobs:
           static void KometCheckDrawnStringForView(NSString *str, UIView *tfv) {
               if (tfv == nil || str == nil || gMessageCellClass == Nil) return;
               if (!KometBool(kKometViewDeleted, YES)) return;
-              BOOL hasMarker = ([str rangeOfString:kKometDeletedMarker].location != NSNotFound);
-              if (!hasMarker) return;
+              if ([str rangeOfString:kKometDeletedMarker].location == NSNotFound) return;
 
               UIView *cur = tfv;
               UICollectionViewCell *foundCell = nil;
@@ -835,9 +1116,7 @@ jobs:
           static void Hook_LayoutMgrDrawGlyphs(NSLayoutManager *self, SEL _cmd, NSRange range, CGPoint origin) {
               if (gCurrentDrawingTextFrameView != nil) {
                   NSString *s = self.textStorage.string;
-                  if (s != nil) {
-                      KometCheckDrawnStringForView(s, gCurrentDrawingTextFrameView);
-                  }
+                  if (s != nil) KometCheckDrawnStringForView(s, gCurrentDrawingTextFrameView);
               }
               ((void (*)(id, SEL, NSRange, CGPoint))gOrigLayoutMgrDrawGlyphs)(self, _cmd, range, origin);
           }
@@ -884,7 +1163,7 @@ jobs:
           }
 
           // ============================================================================
-          // 7. Komet Protocol Hooks: Ghost Mode, Hide Typing, Anti-Read, Ghost Stories
+          // 8. Komet Protocol Hooks: Ghost Mode, Hide Typing, Anti-Read, Ghost Stories
           // ============================================================================
 
           static IMP gOrigStartTyping = NULL;
@@ -926,7 +1205,7 @@ jobs:
           }
 
           // ============================================================================
-          // 8. Native iOS 26/27 Liquid Glass TabBar — IMMEDIATE ON LAUNCH
+          // 9. Native iOS 26/27 Liquid Glass TabBar + Telegram iOS TabBar Icons & Tint
           // ============================================================================
 
           static void KometHideCustomTabBarsInView(UIView *root) {
@@ -943,26 +1222,40 @@ jobs:
               }
           }
 
-          static UIImage *KometFallbackSymbolForIndex(NSUInteger idx, NSString *title) {
+          static void KometApplyTelegramTabIcon(UITabBarItem *item, NSUInteger idx, NSString *title) {
               NSString *t = title ? [title lowercaseString] : @"";
-              NSString *sym = nil;
+              NSString *normalSym = nil;
+              NSString *selectedSym = nil;
               if ([t rangeOfString:@"\u0447\u0430\u0442"].location != NSNotFound || [t rangeOfString:@"chat"].location != NSNotFound) {
-                  sym = @"message.fill";
+                  normalSym = @"message";
+                  selectedSym = @"message.fill";
               } else if ([t rangeOfString:@"\u043a\u043e\u043d\u0442\u0430\u043a\u0442"].location != NSNotFound || [t rangeOfString:@"contact"].location != NSNotFound) {
-                  sym = @"person.2.fill";
+                  normalSym = @"person.crop.circle";
+                  selectedSym = @"person.crop.circle.fill";
               } else if ([t rangeOfString:@"\u0437\u0432\u043e\u043d"].location != NSNotFound || [t rangeOfString:@"call"].location != NSNotFound) {
-                  sym = @"phone.fill";
+                  normalSym = @"phone";
+                  selectedSym = @"phone.fill";
               } else if ([t rangeOfString:@"\u043d\u0430\u0441\u0442\u0440"].location != NSNotFound || [t rangeOfString:@"\u043f\u0440\u043e\u0444"].location != NSNotFound || [t rangeOfString:@"setting"].location != NSNotFound) {
-                  sym = @"gearshape.fill";
+                  normalSym = @"gear";
+                  selectedSym = @"gearshape.fill";
               } else {
-                  NSArray *defaults = @[@"person.2.fill", @"phone.fill", @"message.fill", @"gearshape.fill", @"sparkles"];
-                  sym = defaults[idx % defaults.count];
+                  NSArray *norm = @[@"person.crop.circle", @"phone", @"message", @"gear", @"sparkles"];
+                  NSArray *sel  = @[@"person.crop.circle.fill", @"phone.fill", @"message.fill", @"gearshape.fill", @"sparkles"];
+                  normalSym = norm[idx % norm.count];
+                  selectedSym = sel[idx % sel.count];
               }
-              return [UIImage systemImageNamed:sym];
+              UIImage *img = [UIImage systemImageNamed:normalSym];
+              UIImage *simg = [UIImage systemImageNamed:selectedSym];
+              if (img) item.image = img;
+              if (simg) item.selectedImage = simg;
           }
 
           static void KometApplyNativeLiquidGlassTabBar(UITabBarController *tbc) {
               if (![tbc isKindOfClass:[UITabBarController class]]) return;
+              BOOL tgDesign = KometBool(kKometTelegramDesign, YES);
+              if (tgDesign && tbc.view.window) {
+                  tbc.view.window.tintColor = TgDynamicAccentBlue();
+              }
               if (!KometBool(kKometLiquidTabBar, YES)) return;
 
               NSNumber *desiredHiddenObj = objc_getAssociatedObject(tbc, kKometDesiredHiddenKey);
@@ -980,6 +1273,10 @@ jobs:
                   tb.backgroundColor = [UIColor clearColor];
                   tb.barTintColor = nil;
                   tb.translucent = YES;
+                  if (tgDesign) {
+                      tb.tintColor = TgDynamicAccentBlue();
+                      tb.unselectedItemTintColor = [UIColor systemGrayColor];
+                  }
                   if ([tb respondsToSelector:@selector(setStandardAppearance:)]) {
                       UITabBarAppearance *app = [[[UITabBarAppearance alloc] init] autorelease];
                       [app configureWithDefaultBackground];
@@ -997,13 +1294,9 @@ jobs:
               for (NSUInteger i = 0; i < vcs.count; i++) {
                   UIViewController *vc = vcs[i];
                   UITabBarItem *item = vc.tabBarItem;
-                  if (item.image == nil) {
+                  if (tgDesign || item.image == nil) {
                       NSString *title = item.title ?: vc.title;
-                      UIImage *img = KometFallbackSymbolForIndex(i, title);
-                      if (img != nil) {
-                          item.image = img;
-                          item.selectedImage = img;
-                      }
+                      KometApplyTelegramTabIcon(item, i, title);
                   }
               }
           }
@@ -1141,12 +1434,29 @@ jobs:
               gMessageCellClass      = objc_getClass("_TtC13ChatHistoryUI11MessageCell");
               gTimeAndStatusClass    = objc_getClass("_TtC13ChatHistoryUI24MessageTimeAndStatusView");
 
-              // 1. Settings Header Menu Injection
+              if (KometBool(kKometTelegramDesign, YES)) {
+                  UIColor *tgBlue = TgDynamicAccentBlue();
+                  [[UINavigationBar appearance] setTintColor:tgBlue];
+                  [[UITabBar appearance] setTintColor:tgBlue];
+                  [[UISwitch appearance] setOnTintColor:tgBlue];
+              }
+
+              // 1. Settings Header Menu Injection + Telegram Settings Background
               KometHookMethod("_TtC10SettingsUI18SettingsHeaderView", "initWithFrame:", (IMP)Hook_SettingsHeaderInit, &gOrigSettingsHeaderInit);
               KometHookMethod("_TtC10SettingsUI18SettingsHeaderView", "preferredLayoutAttributesFittingAttributes:", (IMP)Hook_SettingsHeaderPrefAttrs, &gOrigSettingsHeaderPrefAttrs);
               KometHookOrAddMethod("_TtC10SettingsUI18SettingsHeaderView", "layoutSubviews", "v@:", (IMP)Hook_SettingsHeaderLayout, &gOrigSettingsHeaderLayout);
 
-              // 2. Anti-Delete (Live + YapDatabase Persistence)
+              // 2. Full Telegram iOS Design Hooks
+              KometHookMethod("_TtC13ChatHistoryUI21HistoryCollectionView", "layoutSubviews", (IMP)Hook_HistoryCollectionLayout, &gOrigHistColLayout);
+              KometHookMethod("_TtC13ChatHistoryUI18GradientBubbleView", "layoutSubviews", (IMP)Hook_GradBubbleLayout, &gOrigGradBubbleLayout);
+              KometHookMethod("_TtC13ChatHistoryUI10BubbleView", "layoutSubviews", (IMP)Hook_BubbleLayout, &gOrigBubbleLayout);
+              KometHookMethod("_TtC15YAQINChatListUI8ChatCell", "layoutSubviews", (IMP)Hook_ChatCellLayout, &gOrigChatCellLayout);
+              KometHookMethod("_TtC10YAQINUIKit21MaterialNavigationBar", "layoutSubviews", (IMP)Hook_MatNavLayout, &gOrigMatNavLayout);
+              KometHookMethod("_TtC10YAQINUIKit13NavigationBar", "layoutSubviews", (IMP)Hook_StdNavLayout, &gOrigStdNavLayout);
+              KometHookMethod("_TtC13YAQINInputBar20YAQINInputIslandView", "layoutSubviews", (IMP)Hook_InputIslandLayout, &gOrigInputIslandLayout);
+              KometHookOrAddMethod("_TtC13YAQINInputBar14YAQINInputView", "layoutSubviews", "v@:", (IMP)Hook_InputViewLayout, &gOrigInputViewLayout);
+
+              // 3. Anti-Delete (Live + YapDatabase Persistence)
               KometHookMethod("YAQINMessageDeleteNotification", "initWithDictionary:", (IMP)Hook_DeleteNotifInitWithDict, &gOrigDeleteNotifInit);
               KometHookMethod("YAQINMessageDeleteListener", "_messagesDeleted:inChat:", (IMP)Hook_MessagesDeleted, &gOrigMsgsDeleted);
               KometHookMethod("YAQINMessageDeleteListener", "_commentsDeleted:inChat:postId:", (IMP)Hook_CommentsDeleted, &gOrigCommentsDeleted);
@@ -1155,17 +1465,17 @@ jobs:
               KometHookMethod("YapDatabaseReadWriteTransaction", "removeObjectForKey:inCollection:", (IMP)Hook_YapRemoveOne, &gOrigYapRemoveOne);
               KometHookMethod("YapDatabaseReadWriteTransaction", "removeObjectsForKeys:inCollection:", (IMP)Hook_YapRemoveMany, &gOrigYapRemoveMany);
 
-              // 3. YAQINMessage (Edit History + Deleted Marker + Timestamp)
+              // 4. YAQINMessage (Edit History + Deleted Marker + Timestamp)
               KometHookMethod("YAQINMessage", "initWithDictionary:", (IMP)Hook_MsgInitDict, &gOrigMsgInitDict);
               KometHookMethod("YAQINMessage", "mergeWithMessageFromServer:updateReactions:", (IMP)Hook_MsgMerge, &gOrigMsgMerge);
               KometHookMethod("YAQINMessage", "messageText", (IMP)Hook_MsgText, &gOrigMsgText);
               KometHookMethod("YAQINMessage", "shownText", (IMP)Hook_MsgShownText, &gOrigMsgShownText);
               KometHookMethod("YAQINMessage", "timestamp", (IMP)Hook_MsgTimestamp, &gOrigMsgTimestamp);
 
-              // 4. DateFormatter (Full HH:mm:ss + Deleted Timestamp Marker)
+              // 5. DateFormatter (Full HH:mm:ss + Deleted Timestamp Marker)
               KometHookMethod("NSDateFormatter", "stringFromDate:", (IMP)Hook_DateStringFromDate, &gOrigDateStringFromDate);
 
-              // 5. Visual Deleted Styling (TextFrameView + NSLayoutManager + MessageTimeAndStatusView)
+              // 6. Visual Deleted Styling (TextFrameView + NSLayoutManager + MessageTimeAndStatusView)
               KometHookMethod("_TtC10YAQINUIKit13TextFrameView", "drawRect:", (IMP)Hook_TextFrameDrawRect, &gOrigTextFrameDrawRect);
               KometHookMethod("NSLayoutManager", "drawGlyphsForGlyphRange:atPoint:", (IMP)Hook_LayoutMgrDrawGlyphs, &gOrigLayoutMgrDrawGlyphs);
               KometHookMethod("NSAttributedString", "drawInRect:", (IMP)Hook_AttrStrDrawInRect, &gOrigAttrStrDrawInRect);
@@ -1173,12 +1483,12 @@ jobs:
               KometHookMethod("_TtC13ChatHistoryUI24MessageTimeAndStatusView", "layoutSubviews", (IMP)Hook_TimeStatusLayout, &gOrigTimeStatusLayout);
               KometHookMethod("_TtC13ChatHistoryUI11MessageCell", "prepareForReuse", (IMP)Hook_CellPrepareForReuse, &gOrigCellPrepareReuse);
 
-              // 6. Komet Protocol Privacy (Ghost Mode, Hide Typing, Anti-Read, Ghost Stories)
+              // 7. Komet Protocol Privacy (Ghost Mode, Hide Typing, Anti-Read, Ghost Stories)
               KometHookMethod("YAQINChatTypingSender", "startSendingTypingWithType:inChat:key:", (IMP)Hook_StartSendingTyping, &gOrigStartTyping);
               KometHookMethod("YAQINPNWClient", "sendCommand:withData:retry:ack:", (IMP)Hook_SendCommandRetry, &gOrigSendCmdRetry);
               KometHookMethod("YAQINPNWClient", "sendCommand:withData:ack:", (IMP)Hook_SendCommandAck, &gOrigSendCmdAck);
 
-              // 7. Native iOS 26/27 Liquid Glass TabBar (Immediate on Launch)
+              // 8. Native iOS 26/27 Liquid Glass TabBar (Immediate on Launch)
               KometHookMethod("_TtC10YAQINUIKit11YAQINTabBar", "layoutSubviews", (IMP)Hook_CustomBarLayout_Y, &gOrigCustomBarLayout_Y);
               KometHookMethod("_TtC10YAQINUIKit6TabBar", "layoutSubviews", (IMP)Hook_CustomBarLayout_B, &gOrigCustomBarLayout_B);
 
@@ -1248,11 +1558,11 @@ jobs:
           TAG="max-yaqin-v1.3.0-komet-liquidglass-${GITHUB_RUN_NUMBER}"
           gh release create "$TAG" out/Max_Yaqin_1.3.0_Komet_LiquidGlass.ipa out/KometYaqinMod.dylib \
             --repo "${GITHUB_REPOSITORY}" \
-            --title "Max Yaqin 1.3.0 + Komet Mod + Native Liquid Glass (v${GITHUB_RUN_NUMBER})" \
-            --notes "KometYaqinMod v3 (Binary-Verified):
-          - Native Liquid Glass TabBar immediately on launch (hides YAQINTabBar/TabBar in layoutSubviews & enforces UITabBar visibility on every layout pass)
-          - Dedicated Komet Mod button directly inside SettingsHeaderView + Settings NavigationBar
-          - Deleted messages now persist in YapDatabase across chat re-entry & restarts, render semi-transparent (alpha 0.52) with trash icon right of timestamp via TextFrameView/NSLayoutManager hook
-          - Edit history via YAQINMessage.messageText (verified used 21x in Yaqin)
-          - Full HH:mm:ss timestamp, Ghost Mode (PING interactive=false + Hide Typing), Anti-Read, Ghost Stories
-          - Notifications untouched"
+            --title "Max Yaqin 1.3.0 + Komet Mod + Telegram iOS Design (v${GITHUB_RUN_NUMBER})" \
+            --notes "KometYaqinMod v4 (Full Telegram iOS Design + Native Liquid Glass + Komet Mod):
+          - Telegram iOS Day & Classic Night palette (#007AFF / #6AB3F3 accent, #17212B / #0E1621 dark, #FFFFFF / #F2F2F7 light)
+          - Telegram chat wallpaper (Classic Day pastel gradient & Classic Night #0E1621 gradient)
+          - Telegram message bubbles (GradientBubbleView outgoing blue / Night blue + BubbleView incoming white / #182533)
+          - Telegram chat list cells, inset separators, navigation bars, pill input bar, and Telegram SF Symbol tab bar icons
+          - Toggleable in Komet Mod settings ('Дизайн Telegram iOS')
+          - All Komet v3 features preserved (persistent deleted messages with alpha + trash icon, edit history, Ghost Mode, Anti-Read, Ghost Stories, Liquid Glass TabBar, notifications untouched)"
