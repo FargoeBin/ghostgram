@@ -217,54 +217,48 @@ jobs:
               }
           }
 
+          // Live visual tokens captured directly from Yaqin's native Settings ("Безопасность" / YAQINFormKit)
+          static UIColor *gCapturedScreenBg     = nil;
+          static UIColor *gCapturedCardBg       = nil;
+          static UIColor *gCapturedIconTint     = nil;
+          static UIColor *gCapturedTextColor    = nil;
+          static CGColorRef gCapturedBorderCol  = NULL;
+          static CGFloat gCapturedCardRadius    = 16.0;
+          static CGFloat gCapturedBorderWidth   = 0.0;
+          static CGFloat gCapturedCardInsetX    = 16.0;
+          static CGFloat gCapturedIconLeadingX  = 16.0;
+          static CGFloat gCapturedIconSize      = 24.0;
+          static CGFloat gCapturedTitleLeadingX = 52.0;
+
           // ============================================================================
-          // 1. Komet Settings ViewController (Native UITableViewStyleInsetGrouped)
+          // 1. Komet Settings ViewController — Rebuilt 1-to-1 After Yaqin's "Безопасность"
+          //    (YAQINFormKit cards, exact captured colors/radius/icons/separators)
           // ============================================================================
 
-          @interface KometSettingsViewController : UITableViewController
+          @interface KometSettingsViewController : UIViewController
+          @property (nonatomic, retain) UIScrollView *scrollView;
           @end
 
           @implementation KometSettingsViewController
 
           - (instancetype)init {
-              self = [super initWithStyle:UITableViewStyleInsetGrouped];
+              self = [super init];
               if (self) {
                   self.title = @"Komet Mod";
               }
               return self;
           }
 
-          - (void)viewDidLoad {
-              [super viewDidLoad];
-              self.navigationItem.rightBarButtonItem = [[[UIBarButtonItem alloc]
-                  initWithBarButtonSystemItem:UIBarButtonSystemItemDone
-                                       target:self
-                                       action:@selector(closeTapped)] autorelease];
+          - (void)dealloc {
+              [_scrollView release];
+              [super dealloc];
           }
 
           - (void)closeTapped {
-              [self dismissViewControllerAnimated:YES completion:nil];
-          }
-
-          - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-              return 4;
-          }
-
-          - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-              switch (section) {
-                  case 0: return @"\u0421\u043e\u043e\u0431\u0449\u0435\u043d\u0438\u044f";
-                  case 1: return @"Ghost Mode / \u041f\u0440\u0438\u0432\u0430\u0442\u043d\u043e\u0441\u0442\u044c";
-                  case 2: return @"\u0418\u043d\u0442\u0435\u0440\u0444\u0435\u0439\u0441";
-                  default: return @"\u041e \u043c\u043e\u0434\u0435";
-              }
-          }
-
-          - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-              switch (section) {
-                  case 0: return 3;
-                  case 1: return 3;
-                  case 2: return 1;
-                  default: return 1;
+              if (self.navigationController && self.navigationController.viewControllers.count > 1) {
+                  [self.navigationController popViewControllerAnimated:YES];
+              } else {
+                  [self dismissViewControllerAnimated:YES completion:nil];
               }
           }
 
@@ -281,90 +275,187 @@ jobs:
               }
           }
 
-          - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
-              [tableView deselectRowAtIndexPath:indexPath animated:YES];
-              if (indexPath.section == 3) {
-                  NSURL *url = [NSURL URLWithString:@"https://t.me/fargoe_bin"];
-                  if (url) {
-                      [[UIApplication sharedApplication] openURL:url options:@{} completionHandler:nil];
-                  }
+          - (void)authorTapped:(id)sender {
+              NSURL *url = [NSURL URLWithString:@"https://t.me/fargoe_bin"];
+              if (url) {
+                  [[UIApplication sharedApplication] openURL:url options:@{} completionHandler:nil];
               }
           }
 
-          - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-              static NSString *cellId = @"KometModCell";
-              UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:cellId];
-              if (!cell) {
-                  cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cellId] autorelease];
-                  cell.detailTextLabel.numberOfLines = 2;
-                  cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
+          - (UIView *)buildSectionCardWithRows:(NSArray<NSDictionary *> *)rows width:(CGFloat)cardW {
+              UIColor *cardBg = gCapturedCardBg ?: [UIColor secondarySystemGroupedBackgroundColor];
+              UIColor *textCol = gCapturedTextColor ?: [UIColor labelColor];
+              UIColor *iconCol = gCapturedIconTint ?: [UIColor systemBlueColor];
+
+              UIView *card = [[[UIView alloc] initWithFrame:CGRectMake(0, 0, cardW, 0)] autorelease];
+              card.backgroundColor = cardBg;
+              card.layer.cornerRadius = gCapturedCardRadius;
+              if (@available(iOS 13.0, *)) {
+                  card.layer.cornerCurve = kCACornerCurveContinuous;
               }
-              cell.accessoryView = nil;
-              cell.accessoryType = UITableViewCellAccessoryNone;
-
-              if (indexPath.section == 3) {
-                  cell.selectionStyle = UITableViewCellSelectionStyleDefault;
-                  cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-                  cell.textLabel.text = @"\u0421\u043e\u0431\u0440\u0430\u043b @fargoe_bin";
-                  cell.detailTextLabel.text = @"Komet Mod v3 (KometTeam/Komet) + Native Liquid Glass";
-                  return cell;
+              if (gCapturedBorderWidth > 0.0 && gCapturedBorderCol != NULL) {
+                  card.layer.borderWidth = gCapturedBorderWidth;
+                  card.layer.borderColor = gCapturedBorderCol;
               }
+              card.clipsToBounds = YES;
 
-              cell.selectionStyle = UITableViewCellSelectionStyleNone;
-              NSString *title = @"";
-              NSString *sub = @"";
-              BOOL val = NO;
-              NSInteger tag = 0;
+              CGFloat y = 0.0;
+              CGFloat iconX = gCapturedIconLeadingX;
+              CGFloat iconSz = gCapturedIconSize;
+              CGFloat titleX = gCapturedTitleLeadingX;
 
-              if (indexPath.section == 0) {
-                  if (indexPath.row == 0) {
-                      title = @"\u0423\u0434\u0430\u043b\u0451\u043d\u043d\u044b\u0435 \u0441\u043e\u043e\u0431\u0449\u0435\u043d\u0438\u044f";
-                      sub = @"\u041e\u0441\u0442\u0430\u0432\u043b\u044f\u0442\u044c \u0432 \u0447\u0430\u0442\u0435 \u043f\u043e\u043b\u0443\u043f\u0440\u043e\u0437\u0440\u0430\u0447\u043d\u044b\u043c\u0438 \u0441 \u043a\u043e\u0440\u0437\u0438\u043d\u043e\u0439 \u0443 \u0432\u0440\u0435\u043c\u0435\u043d\u0438";
-                      val = KometBool(kKometViewDeleted, YES);
-                      tag = 100;
-                  } else if (indexPath.row == 1) {
-                      title = @"\u0418\u0441\u0442\u043e\u0440\u0438\u044f \u0440\u0435\u0434\u0430\u043a\u0442\u0438\u0440\u043e\u0432\u0430\u043d\u0438\u044f";
-                      sub = @"\u041f\u043e\u043a\u0430\u0437\u044b\u0432\u0430\u0442\u044c \u043f\u0440\u043e\u0448\u043b\u044b\u0439 \u0442\u0435\u043a\u0441\u0442 \u043e\u0442\u0440\u0435\u0434\u0430\u043a\u0442\u0438\u0440\u043e\u0432\u0430\u043d\u043d\u044b\u0445 \u0441\u043e\u043e\u0431\u0449\u0435\u043d\u0438\u0439";
-                      val = KometBool(kKometViewRedacted, YES);
-                      tag = 101;
-                  } else {
-                      title = @"\u0412\u0440\u0435\u043c\u044f \u0441 \u0441\u0435\u043a\u0443\u043d\u0434\u0430\u043c\u0438";
-                      sub = @"\u041f\u043e\u043a\u0430\u0437\u044b\u0432\u0430\u0442\u044c HH:mm:ss \u0443 \u0441\u043e\u043e\u0431\u0449\u0435\u043d\u0438\u0439";
-                      val = KometBool(kKometFullTimestamp, NO);
-                      tag = 102;
+              for (NSUInteger i = 0; i < rows.count; i++) {
+                  NSDictionary *item = rows[i];
+                  NSString *title = item[@"title"];
+                  NSString *sub = item[@"sub"];
+                  NSString *sym = item[@"icon"];
+                  BOOL isLink = [item[@"isLink"] boolValue];
+                  CGFloat rowH = (sub.length > 0) ? 62.0 : 52.0;
+
+                  UIControl *rowCtrl = [[[UIControl alloc] initWithFrame:CGRectMake(0, y, cardW, rowH)] autorelease];
+                  rowCtrl.backgroundColor = [UIColor clearColor];
+                  if (isLink) {
+                      [rowCtrl addTarget:self action:@selector(authorTapped:) forControlEvents:UIControlEventTouchUpInside];
                   }
-              } else if (indexPath.section == 1) {
-                  if (indexPath.row == 0) {
-                      title = @"Ghost Mode (\u041e\u0444\u043b\u0430\u0439\u043d)";
-                      sub = @"\u0412\u0430\u0441 \u043d\u0435 \u0432\u0438\u0434\u043d\u043e \u0432 \u0441\u0435\u0442\u0438 + \u0441\u043a\u0440\u044b\u0442\u044c \u00ab\u043f\u0435\u0447\u0430\u0442\u0430\u0435\u0442...\u00bb";
-                      val = KometBool(kKometGhostMode, YES);
-                      tag = 200;
-                  } else if (indexPath.row == 1) {
-                      title = @"\u041d\u0435\u0447\u0438\u0442\u0430\u043b\u043a\u0430 (Anti-Read)";
-                      sub = @"\u041d\u0435 \u043e\u0442\u043f\u0440\u0430\u0432\u043b\u044f\u0442\u044c \u043e\u0442\u043c\u0435\u0442\u043a\u0438 \u043f\u0440\u043e\u0447\u0442\u0435\u043d\u0438\u044f";
-                      val = KometBool(kKometAntiRead, NO);
-                      tag = 201;
+
+                  UIImageSymbolConfiguration *icfg = [UIImageSymbolConfiguration configurationWithPointSize:18.0 weight:UIImageSymbolWeightMedium];
+                  UIImage *img = [UIImage systemImageNamed:sym withConfiguration:icfg];
+                  UIImageView *iv = [[[UIImageView alloc] initWithImage:img] autorelease];
+                  iv.contentMode = UIViewContentModeScaleAspectFit;
+                  iv.tintColor = iconCol;
+                  iv.frame = CGRectMake(iconX, (rowH - iconSz) * 0.5, iconSz, iconSz);
+                  [rowCtrl addSubview:iv];
+
+                  CGFloat rightArea = isLink ? 36.0 : 72.0;
+                  CGFloat labelW = MAX(80.0, cardW - titleX - rightArea);
+
+                  UILabel *tl = [[[UILabel alloc] init] autorelease];
+                  tl.text = title;
+                  tl.font = [UIFont systemFontOfSize:16.0 weight:UIFontWeightRegular];
+                  tl.textColor = textCol;
+                  if (sub.length > 0) {
+                      tl.frame = CGRectMake(titleX, 10.0, labelW, 20.0);
+                      UILabel *sl = [[[UILabel alloc] initWithFrame:CGRectMake(titleX, 32.0, labelW, 22.0)] autorelease];
+                      sl.text = sub;
+                      sl.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightRegular];
+                      sl.textColor = [UIColor secondaryLabelColor];
+                      sl.numberOfLines = 1;
+                      [rowCtrl addSubview:sl];
                   } else {
-                      title = @"\u0410\u043d\u043e\u043d\u0438\u043c\u043d\u044b\u0435 \u0438\u0441\u0442\u043e\u0440\u0438\u0438";
-                      sub = @"\u041d\u0435 \u043e\u0442\u043f\u0440\u0430\u0432\u043b\u044f\u0442\u044c \u043f\u0440\u043e\u0441\u043c\u043e\u0442\u0440 \u0438\u0441\u0442\u043e\u0440\u0438\u0439";
-                      val = KometBool(kKometGhostStories, YES);
-                      tag = 202;
+                      tl.frame = CGRectMake(titleX, 0.0, labelW, rowH);
                   }
-              } else {
-                  title = @"Liquid Glass TabBar";
-                  sub = @"\u041d\u0430\u0442\u0438\u0432\u043d\u044b\u0439 \u0441\u0442\u0435\u043a\u043b\u044f\u043d\u043d\u044b\u0439 \u0442\u0430\u0431\u0431\u0430\u0440 iOS 26/27 (\u043f\u0435\u0440\u0435\u0437\u0430\u043f\u0443\u0441\u043a)";
-                  val = KometBool(kKometLiquidTabBar, YES);
-                  tag = 300;
+                  [rowCtrl addSubview:tl];
+
+                  if (isLink) {
+                      UIImageSymbolConfiguration *ccfg = [UIImageSymbolConfiguration configurationWithPointSize:13.0 weight:UIImageSymbolWeightSemibold];
+                      UIImage *chev = [UIImage systemImageNamed:@"chevron.right" withConfiguration:ccfg];
+                      UIImageView *cv = [[[UIImageView alloc] initWithImage:chev] autorelease];
+                      cv.contentMode = UIViewContentModeScaleAspectFit;
+                      cv.tintColor = [UIColor tertiaryLabelColor];
+                      cv.frame = CGRectMake(cardW - 28.0, (rowH - 14.0) * 0.5, 12.0, 14.0);
+                      [rowCtrl addSubview:cv];
+                  } else {
+                      UISwitch *sw = [[[UISwitch alloc] init] autorelease];
+                      sw.on = [item[@"val"] boolValue];
+                      sw.tag = [item[@"tag"] integerValue];
+                      [sw addTarget:self action:@selector(switchChanged:) forControlEvents:UIControlEventValueChanged];
+                      CGSize ssz = sw.bounds.size;
+                      sw.frame = CGRectMake(cardW - 16.0 - ssz.width, (rowH - ssz.height) * 0.5, ssz.width, ssz.height);
+                      [rowCtrl addSubview:sw];
+                  }
+
+                  [card addSubview:rowCtrl];
+                  y += rowH;
+
+                  if (i + 1 < rows.count) {
+                      UIView *sep = [[[UIView alloc] initWithFrame:CGRectMake(titleX, y - 0.5, cardW - titleX, 0.5)] autorelease];
+                      sep.backgroundColor = [UIColor separatorColor];
+                      [card addSubview:sep];
+                  }
               }
 
-              cell.textLabel.text = title;
-              cell.detailTextLabel.text = sub;
-              UISwitch *sw = [[[UISwitch alloc] init] autorelease];
-              sw.on = val;
-              sw.tag = tag;
-              [sw addTarget:self action:@selector(switchChanged:) forControlEvents:UIControlEventValueChanged];
-              cell.accessoryView = sw;
-              return cell;
+              card.frame = CGRectMake(0, 0, cardW, y);
+              return card;
+          }
+
+          - (void)viewDidLoad {
+              [super viewDidLoad];
+              UIColor *screenBg = gCapturedScreenBg ?: [UIColor systemGroupedBackgroundColor];
+              self.view.backgroundColor = screenBg;
+
+              if (self.navigationController == nil || self.navigationController.viewControllers.count <= 1) {
+                  self.navigationItem.rightBarButtonItem = [[[UIBarButtonItem alloc]
+                      initWithBarButtonSystemItem:UIBarButtonSystemItemDone
+                                           target:self
+                                           action:@selector(closeTapped)] autorelease];
+              }
+
+              self.scrollView = [[[UIScrollView alloc] initWithFrame:self.view.bounds] autorelease];
+              self.scrollView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+              self.scrollView.alwaysBounceVertical = YES;
+              self.scrollView.backgroundColor = screenBg;
+              [self.view addSubview:self.scrollView];
+
+              [self rebuildFormContent];
+          }
+
+          - (void)rebuildFormContent {
+              for (UIView *sub in self.scrollView.subviews) [sub removeFromSuperview];
+
+              CGFloat screenW = self.view.bounds.size.width;
+              if (screenW < 100.0) screenW = [UIScreen mainScreen].bounds.size.width;
+              CGFloat insetX = gCapturedCardInsetX;
+              CGFloat cardW = screenW - insetX * 2.0;
+              CGFloat y = 16.0;
+
+              NSArray *sections = @[
+                  @{
+                      @"header": @"\u0421\u041e\u041e\u0411\u0429\u0415\u041d\u0418\u042f",
+                      @"rows": @[
+                          @{@"title": @"\u0423\u0434\u0430\u043b\u0451\u043d\u043d\u044b\u0435 \u0441\u043e\u043e\u0431\u0449\u0435\u043d\u0438\u044f", @"sub": @"\u041f\u043e\u043b\u0443\u043f\u0440\u043e\u0437\u0440\u0430\u0447\u043d\u044b\u0435 \u0441 \u043a\u043e\u0440\u0437\u0438\u043d\u043e\u0439 \u0443 \u0432\u0440\u0435\u043c\u0435\u043d\u0438", @"icon": @"trash", @"val": @(KometBool(kKometViewDeleted, YES)), @"tag": @(100)},
+                          @{@"title": @"\u0418\u0441\u0442\u043e\u0440\u0438\u044f \u0440\u0435\u0434\u0430\u043a\u0442\u0438\u0440\u043e\u0432\u0430\u043d\u0438\u044f", @"sub": @"\u041f\u043e\u043a\u0430\u0437\u044b\u0432\u0430\u0442\u044c \u043f\u0440\u043e\u0448\u043b\u044b\u0439 \u0442\u0435\u043a\u0441\u0442", @"icon": @"pencil.and.outline", @"val": @(KometBool(kKometViewRedacted, YES)), @"tag": @(101)},
+                          @{@"title": @"\u0412\u0440\u0435\u043c\u044f \u0441 \u0441\u0435\u043a\u0443\u043d\u0434\u0430\u043c\u0438", @"sub": @"\u0424\u043e\u0440\u043c\u0430\u0442 HH:mm:ss \u0443 \u0441\u043e\u043e\u0431\u0449\u0435\u043d\u0438\u0439", @"icon": @"clock", @"val": @(KometBool(kKometFullTimestamp, NO)), @"tag": @(102)},
+                      ]
+                  },
+                  @{
+                      @"header": @"\u041f\u0420\u0418\u0412\u0410\u0422\u041d\u041e\u0421\u0422\u042c / GHOST MODE",
+                      @"rows": @[
+                          @{@"title": @"Ghost Mode (\u041e\u0444\u043b\u0430\u0439\u043d)", @"sub": @"\u0421\u043a\u0440\u044b\u0442\u044c \u043e\u043d\u043b\u0430\u0439\u043d \u0438 \u00ab\u043f\u0435\u0447\u0430\u0442\u0430\u0435\u0442...\u00bb", @"icon": @"eye.slash", @"val": @(KometBool(kKometGhostMode, YES)), @"tag": @(200)},
+                          @{@"title": @"\u041d\u0435\u0447\u0438\u0442\u0430\u043b\u043a\u0430 (Anti-Read)", @"sub": @"\u041d\u0435 \u043e\u0442\u043f\u0440\u0430\u0432\u043b\u044f\u0442\u044c \u043f\u0440\u043e\u0447\u0442\u0435\u043d\u0438\u0435", @"icon": @"envelope.badge", @"val": @(KometBool(kKometAntiRead, NO)), @"tag": @(201)},
+                          @{@"title": @"\u0410\u043d\u043e\u043d\u0438\u043c\u043d\u044b\u0435 \u0438\u0441\u0442\u043e\u0440\u0438\u0438", @"sub": @"\u041d\u0435 \u043e\u0442\u043f\u0440\u0430\u0432\u043b\u044f\u0442\u044c \u043f\u0440\u043e\u0441\u043c\u043e\u0442\u0440 \u0438\u0441\u0442\u043e\u0440\u0438\u0439", @"icon": @"circle.dashed", @"val": @(KometBool(kKometGhostStories, YES)), @"tag": @(202)},
+                      ]
+                  },
+                  @{
+                      @"header": @"\u0418\u041d\u0422\u0415\u0420\u0424\u0415\u0419\u0421",
+                      @"rows": @[
+                          @{@"title": @"Liquid Glass TabBar", @"sub": @"\u041d\u0430\u0442\u0438\u0432\u043d\u044b\u0439 \u0441\u0442\u0435\u043a\u043b\u044f\u043d\u043d\u044b\u0439 \u0442\u0430\u0431\u0431\u0430\u0440 (\u043f\u0435\u0440\u0435\u0437\u0430\u043f\u0443\u0441\u043a)", @"icon": @"sparkles", @"val": @(KometBool(kKometLiquidTabBar, YES)), @"tag": @(300)},
+                      ]
+                  },
+                  @{
+                      @"header": @"\u041e \u041c\u041e\u0414\u0415",
+                      @"rows": @[
+                          @{@"title": @"\u0421\u043e\u0431\u0440\u0430\u043b @fargoe_bin", @"sub": @"Komet Mod (KometTeam/Komet)", @"icon": @"person.circle", @"isLink": @YES},
+                      ]
+                  }
+              ];
+
+              for (NSDictionary *sec in sections) {
+                  UILabel *hdr = [[[UILabel alloc] initWithFrame:CGRectMake(insetX + 12.0, y, cardW - 24.0, 20.0)] autorelease];
+                  hdr.text = sec[@"header"];
+                  hdr.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightMedium];
+                  hdr.textColor = [UIColor secondaryLabelColor];
+                  [self.scrollView addSubview:hdr];
+                  y += 24.0;
+
+                  UIView *card = [self buildSectionCardWithRows:sec[@"rows"] width:cardW];
+                  CGRect cf = card.frame;
+                  cf.origin = CGPointMake(insetX, y);
+                  card.frame = cf;
+                  [self.scrollView addSubview:card];
+                  y += cf.size.height + 20.0;
+              }
+
+              self.scrollView.contentSize = CGSizeMake(screenW, y + 60.0);
           }
 
           @end
@@ -722,18 +813,33 @@ jobs:
                   [cv addSubview:row];
               }
 
+              // Capture live screen background color for KometSettingsViewController
+              UIColor *cvBg = cv.backgroundColor;
+              if (cvBg == nil || [cvBg isEqual:[UIColor clearColor]]) cvBg = cv.superview.backgroundColor;
+              if (cvBg != nil && ![cvBg isEqual:[UIColor clearColor]]) {
+                  [gCapturedScreenBg release];
+                  gCapturedScreenBg = [cvBg retain];
+              }
+              if (cardX >= 8.0 && cardX <= 32.0) gCapturedCardInsetX = cardX;
+
               // Copy exact card background, cornerRadius & border from OutlineDecorationView
               if (refInner != nil) {
                   UIColor *bg = refInner.backgroundColor;
                   if (bg != nil && ![bg isEqual:[UIColor clearColor]]) {
                       row.normalBgColor = bg;
                       if (!row.highlighted) row.backgroundColor = bg;
+                      [gCapturedCardBg release];
+                      gCapturedCardBg = [bg retain];
                   }
                   if (refInner.layer.cornerRadius > 0.0) {
                       row.layer.cornerRadius = refInner.layer.cornerRadius;
+                      gCapturedCardRadius = refInner.layer.cornerRadius;
                   }
                   row.layer.borderWidth = refInner.layer.borderWidth;
                   row.layer.borderColor = refInner.layer.borderColor;
+                  gCapturedBorderWidth = refInner.layer.borderWidth;
+                  if (gCapturedBorderCol != NULL) { CGColorRelease(gCapturedBorderCol); gCapturedBorderCol = NULL; }
+                  if (refInner.layer.borderColor != NULL) gCapturedBorderCol = CGColorRetain(refInner.layer.borderColor);
               } else if (row.normalBgColor == nil) {
                   UIColor *fallbackBg = [UIColor secondarySystemGroupedBackgroundColor];
                   row.normalBgColor = fallbackBg;
@@ -747,11 +853,15 @@ jobs:
                   if (refIcon != nil && !refIcon.hidden && refIcon.bounds.size.width > 4.0) {
                       CGRect ir = [refIcon convertRect:refIcon.bounds toView:cv];
                       CGFloat ix = ir.origin.x - cardX;
-                      if (ix >= 4.0 && ix < 44.0) row.iconLeadingX = ix;
+                      if (ix >= 4.0 && ix < 44.0) { row.iconLeadingX = ix; gCapturedIconLeadingX = ix; }
                       CGFloat isz = MAX(ir.size.width, ir.size.height);
-                      if (isz >= 18.0 && isz <= 36.0) row.iconSize = isz;
+                      if (isz >= 18.0 && isz <= 36.0) { row.iconSize = isz; gCapturedIconSize = isz; }
 
-                      if (refIcon.tintColor != nil) row.iconView.tintColor = refIcon.tintColor;
+                      if (refIcon.tintColor != nil) {
+                          row.iconView.tintColor = refIcon.tintColor;
+                          [gCapturedIconTint release];
+                          gCapturedIconTint = [refIcon.tintColor retain];
+                      }
                       if (refIcon.backgroundColor != nil && ![refIcon.backgroundColor isEqual:[UIColor clearColor]]) {
                           row.iconView.backgroundColor = refIcon.backgroundColor;
                           row.iconView.layer.cornerRadius = refIcon.layer.cornerRadius;
@@ -765,19 +875,23 @@ jobs:
                       UIView *tv = (UIView *)rawTitle;
                       CGRect tr = [tv convertRect:tv.bounds toView:cv];
                       CGFloat tx = tr.origin.x - cardX;
-                      if (tx > 20.0 && tx < 100.0) row.titleLeadingX = tx;
+                      if (tx > 20.0 && tx < 100.0) { row.titleLeadingX = tx; gCapturedTitleLeadingX = tx; }
                       if ([tv isKindOfClass:[UILabel class]]) {
                           row.titleLabel.font = ((UILabel *)tv).font;
                           row.titleLabel.textColor = ((UILabel *)tv).textColor;
+                          [gCapturedTextColor release];
+                          gCapturedTextColor = [((UILabel *)tv).textColor retain];
                       }
                   } else {
                       UILabel *refLabel = KometFindLabelInView(styleCell.contentView, 0);
                       if (refLabel != nil) {
                           row.titleLabel.font = refLabel.font;
                           row.titleLabel.textColor = refLabel.textColor;
+                          [gCapturedTextColor release];
+                          gCapturedTextColor = [refLabel.textColor retain];
                           CGRect lr = [refLabel convertRect:refLabel.bounds toView:cv];
                           CGFloat tx = lr.origin.x - cardX;
-                          if (tx > 20.0 && tx < 100.0) row.titleLeadingX = tx;
+                          if (tx > 20.0 && tx < 100.0) { row.titleLeadingX = tx; gCapturedTitleLeadingX = tx; }
                       }
                   }
 
@@ -862,15 +976,15 @@ jobs:
                   }
               }
 
-              // Add extra bottom contentInset so user can scroll comfortably past "О приложении" above the Liquid Glass TabBar
-              if (objc_getAssociatedObject(cv, kKometInsetAddedKey) == nil) {
-                  objc_setAssociatedObject(cv, kKometInsetAddedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+              // Enforce generous bottom contentInset on every layout pass so Yaqin never resets it and TabBar never covers "О приложении"
+              CGFloat minBottom = shiftDelta + 160.0;
+              if (cv.contentInset.bottom < minBottom - 1.0) {
                   UIEdgeInsets ci = cv.contentInset;
-                  ci.bottom += shiftDelta + 96.0;
+                  ci.bottom = minBottom;
                   cv.contentInset = ci;
                   if (@available(iOS 13.0, *)) {
                       UIEdgeInsets si = cv.verticalScrollIndicatorInsets;
-                      si.bottom += shiftDelta + 96.0;
+                      si.bottom = minBottom;
                       cv.verticalScrollIndicatorInsets = si;
                   }
               }
