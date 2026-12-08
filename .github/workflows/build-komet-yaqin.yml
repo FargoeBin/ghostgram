@@ -223,7 +223,7 @@ jobs:
           static UIColor *gCapturedIconTint     = nil;
           static UIColor *gCapturedTextColor    = nil;
           static CGColorRef gCapturedBorderCol  = NULL;
-          static CGFloat gCapturedCardRadius    = 16.0;
+          static CGFloat gCapturedCardRadius    = 24.0;
           static CGFloat gCapturedBorderWidth   = 0.0;
           static CGFloat gCapturedCardInsetX    = 16.0;
           static CGFloat gCapturedIconLeadingX  = 16.0;
@@ -710,6 +710,28 @@ jobs:
               return nil;
           }
 
+          static CGFloat KometMeasureCornerRadiusFromPath(CGPathRef path) {
+              if (path == NULL) return 0.0;
+              CGRect bbox = CGPathGetBoundingBox(path);
+              if (bbox.size.width < 40.0 || bbox.size.height < 20.0) return 0.0;
+              __block CGFloat bestR = 0.0;
+              CGPathApplyWithBlock(path, ^(const CGPathElement *el) {
+                  if (el->type == kCGPathElementMoveToPoint || el->type == kCGPathElementAddLineToPoint) {
+                      CGPoint pt = el->points[0];
+                      // Top or bottom horizontal edge endpoints lie at (minX + R) and (maxX - R)
+                      if (fabs(pt.y - CGRectGetMinY(bbox)) < 1.0 || fabs(pt.y - CGRectGetMaxY(bbox)) < 1.0) {
+                          CGFloat dLeft = pt.x - CGRectGetMinX(bbox);
+                          CGFloat dRight = CGRectGetMaxX(bbox) - pt.x;
+                          CGFloat r = MIN(dLeft, dRight);
+                          if (r >= 4.0 && r <= bbox.size.height * 0.55) {
+                              if (bestR <= 0.0 || r < bestR) bestR = r;
+                          }
+                      }
+                  }
+              });
+              return bestR;
+          }
+
           static void KometInspectCardLayerTree(CALayer *layer, UIColor **outColor, CGFloat *outRadius, CGFloat *outBorderW, CGColorRef *outBorderC, int depth) {
               if (layer == nil || depth > 5) return;
               if (*outColor == nil) {
@@ -717,8 +739,17 @@ jobs:
                   if (c != nil) *outColor = c;
               }
               if (*outRadius <= 0.0) {
-                  if (layer.cornerRadius > 0.0) *outRadius = layer.cornerRadius;
-                  else if (layer.mask != nil && layer.mask.cornerRadius > 0.0) *outRadius = layer.mask.cornerRadius;
+                  if (layer.cornerRadius > 0.0) {
+                      *outRadius = layer.cornerRadius;
+                  } else if (layer.mask != nil && layer.mask.cornerRadius > 0.0) {
+                      *outRadius = layer.mask.cornerRadius;
+                  } else if ([layer isKindOfClass:[CAShapeLayer class]]) {
+                      CGFloat r = KometMeasureCornerRadiusFromPath(((CAShapeLayer *)layer).path);
+                      if (r > 0.0) *outRadius = r;
+                  } else if ([layer.mask isKindOfClass:[CAShapeLayer class]]) {
+                      CGFloat r = KometMeasureCornerRadiusFromPath(((CAShapeLayer *)layer.mask).path);
+                      if (r > 0.0) *outRadius = r;
+                  }
               }
               if (*outBorderW <= 0.0 && layer.borderWidth > 0.0 && layer.borderColor != NULL) {
                   *outBorderW = layer.borderWidth;
