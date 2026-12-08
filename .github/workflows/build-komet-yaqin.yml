@@ -1,22 +1,25 @@
-name: Build KometYaqinMod.dylib (MAX Mod + Native Liquid Glass TabBar)
+name: Build KometYaqinMod.dylib & Release Max Yaqin IPA
 
 on:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-komet-dylib:
-    name: Compile KometYaqinMod.dylib (Linux)
+    name: Compile KometYaqinMod.dylib & Publish Max Yaqin IPA (Linux)
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
     steps:
-      - name: Compile KometYaqinMod.dylib
+      - name: Compile KometYaqinMod.dylib v2 and repack Max Yaqin IPA
         run: |
           set -euxo pipefail
 
           if ! command -v clang >/dev/null 2>&1 || ! command -v ld64.lld >/dev/null 2>&1; then
             sudo apt-get update
-            sudo apt-get install -y clang lld llvm
+            sudo apt-get install -y clang lld llvm unzip zip
           fi
 
           mkdir -p /tmp/sdks out
@@ -31,23 +34,30 @@ jobs:
           #import <Foundation/Foundation.h>
           #import <UIKit/UIKit.h>
           #import <CoreGraphics/CoreGraphics.h>
+          #import <QuartzCore/QuartzCore.h>
           #import <objc/runtime.h>
           #import <objc/message.h>
 
-          // =========================================================================
-          // Komet Mod Settings (persisted in NSUserDefaults)
-          // =========================================================================
-          static NSString * const kKometAntiDelete    = @"komet_yaqin_anti_delete";
-          static NSString * const kKometGhostTyping   = @"komet_yaqin_ghost_typing";
-          static NSString * const kKometGhostStories  = @"komet_yaqin_ghost_stories";
+          static NSString * const kKometViewDeleted   = @"komet_yaqin_view_deleted";
+          static NSString * const kKometViewRedacted  = @"komet_yaqin_view_redacted";
+          static NSString * const kKometFullTimestamp = @"komet_yaqin_full_timestamp";
+          static NSString * const kKometGhostMode     = @"komet_yaqin_ghost_mode";
           static NSString * const kKometAntiRead      = @"komet_yaqin_anti_read";
+          static NSString * const kKometGhostStories  = @"komet_yaqin_ghost_stories";
           static NSString * const kKometLiquidTabBar  = @"komet_yaqin_liquid_tabbar";
+
+          static NSString * const kKometDeletedIdsKey   = @"komet_yaqin_deleted_ids_v1";
+          static NSString * const kKometEditHistoryKey  = @"komet_yaqin_edit_history_v1";
+          static NSString * const kKometDeletedMarker   = @"\u200B\u2063";
+          static const NSInteger kKometTrashIconTag     = 0x4B4D7472;
+          static const void *kKometSettingsInjectedKey  = &kKometSettingsInjectedKey;
+
+          static NSMutableSet<NSString *> *gDeletedIds = nil;
+          static NSMutableDictionary<NSString *, NSString *> *gEditHistory = nil;
 
           static BOOL KometBool(NSString *key, BOOL defaultVal) {
               NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-              if ([ud objectForKey:key] == nil) {
-                  return defaultVal;
-              }
+              if ([ud objectForKey:key] == nil) return defaultVal;
               return [ud boolForKey:key];
           }
 
@@ -57,171 +67,468 @@ jobs:
               [ud synchronize];
           }
 
-          // =========================================================================
-          // Komet Settings Menu Controller (Long-press on TabBar to open)
-          // =========================================================================
-          static UIViewController *KometTopVC(UIWindow *win) {
-              UIViewController *vc = win.rootViewController;
-              while (vc.presentedViewController != nil) {
-                  vc = vc.presentedViewController;
-              }
-              return vc;
-          }
-
-          @interface KometMenuHelper : NSObject
-          + (instancetype)shared;
-          - (void)handleTabBarLongPress:(UILongPressGestureRecognizer *)gr;
-          - (void)presentMenuFromWindow:(UIWindow *)win;
-          @end
-
-          @implementation KometMenuHelper
-
-          + (instancetype)shared {
-              static KometMenuHelper *inst = nil;
+          static void KometLoadStores(void) {
               static dispatch_once_t onceToken;
               dispatch_once(&onceToken, ^{
-                  inst = [[KometMenuHelper alloc] init];
+                  NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+                  NSArray *savedDel = [ud arrayForKey:kKometDeletedIdsKey];
+                  gDeletedIds = [[NSMutableSet alloc] initWithArray:(savedDel ?: @[])];
+                  NSDictionary *savedEdit = [ud dictionaryForKey:kKometEditHistoryKey];
+                  gEditHistory = [[NSMutableDictionary alloc] initWithDictionary:(savedEdit ?: @{})];
+              });
+          }
+
+          static void KometMarkMessageIdDeleted(id rawId) {
+              if (rawId == nil) return;
+              KometLoadStores();
+              NSString *sid = [rawId description];
+              if (sid.length == 0) return;
+              @synchronized(gDeletedIds) {
+                  if (![gDeletedIds containsObject:sid]) {
+                      [gDeletedIds addObject:sid];
+                      NSArray *all = [gDeletedIds allObjects];
+                      if (all.count > 2000) {
+                          all = [all subarrayWithRange:NSMakeRange(all.count - 2000, 2000)];
+                      }
+                      [[NSUserDefaults standardUserDefaults] setObject:all forKey:kKometDeletedIdsKey];
+                  }
+              }
+          }
+
+          static BOOL KometIsMessageIdDeleted(id rawId) {
+              if (rawId == nil) return NO;
+              KometLoadStores();
+              NSString *sid = [rawId description];
+              if (sid.length == 0) return NO;
+              @synchronized(gDeletedIds) {
+                  return [gDeletedIds containsObject:sid];
+              }
+          }
+
+          static void KometRecordEditHistory(NSString *sid, NSString *oldText) {
+              if (sid.length == 0 || oldText.length == 0) return;
+              KometLoadStores();
+              @synchronized(gEditHistory) {
+                  NSString *cleanOld = [oldText stringByReplacingOccurrencesOfString:kKometDeletedMarker withString:@""];
+                  if (cleanOld.length == 0) return;
+                  if (gEditHistory[sid] == nil) {
+                      gEditHistory[sid] = cleanOld;
+                      [[NSUserDefaults standardUserDefaults] setObject:gEditHistory forKey:kKometEditHistoryKey];
+                  }
+              }
+          }
+
+          static NSString *KometGetEditHistory(NSString *sid) {
+              if (sid.length == 0) return nil;
+              KometLoadStores();
+              @synchronized(gEditHistory) {
+                  return [[gEditHistory[sid] retain] autorelease];
+              }
+          }
+
+          @interface KometSettingsViewController : UITableViewController
+          @end
+
+          @implementation KometSettingsViewController
+
+          - (instancetype)init {
+              self = [super initWithStyle:UITableViewStyleInsetGrouped];
+              if (self) {
+                  self.title = @"Komet Mod";
+              }
+              return self;
+          }
+
+          - (void)viewDidLoad {
+              [super viewDidLoad];
+              self.navigationItem.rightBarButtonItem = [[[UIBarButtonItem alloc]
+                  initWithBarButtonSystemItem:UIBarButtonSystemItemDone
+                                       target:self
+                                       action:@selector(closeTapped)] autorelease];
+          }
+
+          - (void)closeTapped {
+              [self dismissViewControllerAnimated:YES completion:nil];
+          }
+
+          - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
+              return 4;
+          }
+
+          - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+              switch (section) {
+                  case 0: return @"\u0421\u043e\u043e\u0431\u0449\u0435\u043d\u0438\u044f";
+                  case 1: return @"Ghost Mode / \u041f\u0440\u0438\u0432\u0430\u0442\u043d\u043e\u0441\u0442\u044c";
+                  case 2: return @"\u0418\u043d\u0442\u0435\u0440\u0444\u0435\u0439\u0441";
+                  default: return @"\u041e \u043c\u043e\u0434\u0435";
+              }
+          }
+
+          - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+              switch (section) {
+                  case 0: return 3;
+                  case 1: return 3;
+                  case 2: return 1;
+                  default: return 1;
+              }
+          }
+
+          - (void)switchChanged:(UISwitch *)sw {
+              switch (sw.tag) {
+                  case 100: KometSetBool(kKometViewDeleted, sw.isOn); break;
+                  case 101: KometSetBool(kKometViewRedacted, sw.isOn); break;
+                  case 102: KometSetBool(kKometFullTimestamp, sw.isOn); break;
+                  case 200: KometSetBool(kKometGhostMode, sw.isOn); break;
+                  case 201: KometSetBool(kKometAntiRead, sw.isOn); break;
+                  case 202: KometSetBool(kKometGhostStories, sw.isOn); break;
+                  case 300: KometSetBool(kKometLiquidTabBar, sw.isOn); break;
+                  default: break;
+              }
+          }
+
+          - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+              static NSString *cellId = @"KometModCell";
+              UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:cellId];
+              if (!cell) {
+                  cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cellId] autorelease];
+                  cell.selectionStyle = UITableViewCellSelectionStyleNone;
+                  cell.detailTextLabel.numberOfLines = 2;
+                  cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
+              }
+              cell.accessoryView = nil;
+              cell.accessoryType = UITableViewCellAccessoryNone;
+
+              if (indexPath.section == 3) {
+                  cell.textLabel.text = @"Komet Mod \u0434\u043b\u044f MAX (Yaqin)";
+                  cell.detailTextLabel.text = @"\u0421\u043e\u0431\u0440\u0430\u043b @fargoe_bin \u00b7 KometTeam/Komet + Native Liquid Glass";
+                  return cell;
+              }
+
+              NSString *title = @"";
+              NSString *sub = @"";
+              BOOL val = NO;
+              NSInteger tag = 0;
+
+              if (indexPath.section == 0) {
+                  if (indexPath.row == 0) {
+                      title = @"\u0423\u0434\u0430\u043b\u0451\u043d\u043d\u044b\u0435 \u0441\u043e\u043e\u0431\u0449\u0435\u043d\u0438\u044f";
+                      sub = @"\u041e\u0441\u0442\u0430\u0432\u043b\u044f\u0442\u044c \u0443\u0434\u0430\u043b\u0451\u043d\u043d\u044b\u0435 \u043f\u043e\u043b\u0443\u043f\u0440\u043e\u0437\u0440\u0430\u0447\u043d\u044b\u043c\u0438 \u0441 \u043a\u043e\u0440\u0437\u0438\u043d\u043e\u0439 \u0443 \u0432\u0440\u0435\u043c\u0435\u043d\u0438";
+                      val = KometBool(kKometViewDeleted, YES);
+                      tag = 100;
+                  } else if (indexPath.row == 1) {
+                      title = @"\u0418\u0441\u0442\u043e\u0440\u0438\u044f \u0440\u0435\u0434\u0430\u043a\u0442\u0438\u0440\u043e\u0432\u0430\u043d\u0438\u044f";
+                      sub = @"\u041f\u043e\u043a\u0430\u0437\u044b\u0432\u0430\u0442\u044c \u043f\u0440\u043e\u0448\u043b\u044b\u0439 \u0442\u0435\u043a\u0441\u0442 \u043e\u0442\u0440\u0435\u0434\u0430\u043a\u0442\u0438\u0440\u043e\u0432\u0430\u043d\u043d\u044b\u0445 \u0441\u043e\u043e\u0431\u0449\u0435\u043d\u0438\u0439";
+                      val = KometBool(kKometViewRedacted, YES);
+                      tag = 101;
+                  } else {
+                      title = @"\u0412\u0440\u0435\u043c\u044f \u0441 \u0441\u0435\u043a\u0443\u043d\u0434\u0430\u043c\u0438";
+                      sub = @"\u041f\u043e\u043a\u0430\u0437\u044b\u0432\u0430\u0442\u044c HH:mm:ss \u0443 \u0441\u043e\u043e\u0431\u0449\u0435\u043d\u0438\u0439";
+                      val = KometBool(kKometFullTimestamp, NO);
+                      tag = 102;
+                  }
+              } else if (indexPath.section == 1) {
+                  if (indexPath.row == 0) {
+                      title = @"Ghost Mode (\u041e\u0444\u043b\u0430\u0439\u043d)";
+                      sub = @"\u0412\u0430\u0441 \u043d\u0435 \u0432\u0438\u0434\u043d\u043e \u0432 \u0441\u0435\u0442\u0438 + \u0441\u043a\u0440\u044b\u0442\u044c \u00ab\u043f\u0435\u0447\u0430\u0442\u0430\u0435\u0442...\u00bb";
+                      val = KometBool(kKometGhostMode, YES);
+                      tag = 200;
+                  } else if (indexPath.row == 1) {
+                      title = @"\u041d\u0435\u0447\u0438\u0442\u0430\u043b\u043a\u0430 (Anti-Read)";
+                      sub = @"\u041d\u0435 \u043e\u0442\u043f\u0440\u0430\u0432\u043b\u044f\u0442\u044c \u043e\u0442\u043c\u0435\u0442\u043a\u0438 \u043f\u0440\u043e\u0447\u0442\u0435\u043d\u0438\u044f";
+                      val = KometBool(kKometAntiRead, NO);
+                      tag = 201;
+                  } else {
+                      title = @"\u0410\u043d\u043e\u043d\u0438\u043c\u043d\u044b\u0435 \u0438\u0441\u0442\u043e\u0440\u0438\u0438";
+                      sub = @"\u041d\u0435 \u043e\u0442\u043f\u0440\u0430\u0432\u043b\u044f\u0442\u044c \u043f\u0440\u043e\u0441\u043c\u043e\u0442\u0440 \u0438\u0441\u0442\u043e\u0440\u0438\u0439";
+                      val = KometBool(kKometGhostStories, YES);
+                      tag = 202;
+                  }
+              } else {
+                  title = @"Liquid Glass TabBar";
+                  sub = @"\u041d\u0430\u0442\u0438\u0432\u043d\u044b\u0439 \u0441\u0442\u0435\u043a\u043b\u044f\u043d\u043d\u044b\u0439 \u0442\u0430\u0431\u0431\u0430\u0440 iOS 26/27 (\u043f\u0435\u0440\u0435\u0437\u0430\u043f\u0443\u0441\u043a)";
+                  val = KometBool(kKometLiquidTabBar, YES);
+                  tag = 300;
+              }
+
+              cell.textLabel.text = title;
+              cell.detailTextLabel.text = sub;
+              UISwitch *sw = [[[UISwitch alloc] init] autorelease];
+              sw.on = val;
+              sw.tag = tag;
+              [sw addTarget:self action:@selector(switchChanged:) forControlEvents:UIControlEventValueChanged];
+              cell.accessoryView = sw;
+              return cell;
+          }
+
+          @end
+
+          @interface KometMenuLauncher : NSObject
+          + (instancetype)shared;
+          - (void)openKometSettings:(id)sender;
+          @end
+
+          @implementation KometMenuLauncher
+
+          + (instancetype)shared {
+              static KometMenuLauncher *inst = nil;
+              static dispatch_once_t onceToken;
+              dispatch_once(&onceToken, ^{
+                  inst = [[KometMenuLauncher alloc] init];
               });
               return inst;
           }
 
-          - (void)handleTabBarLongPress:(UILongPressGestureRecognizer *)gr {
-              if (gr.state != UIGestureRecognizerStateBegan) return;
-              UIWindow *win = gr.view.window;
-              if (win != nil) {
-                  [self presentMenuFromWindow:win];
+          - (void)openKometSettings:(id)sender {
+              UIWindow *win = nil;
+              UIApplication *app = [UIApplication sharedApplication];
+              if ([app respondsToSelector:@selector(connectedScenes)]) {
+                  for (UIScene *scene in app.connectedScenes) {
+                      if ([scene isKindOfClass:[UIWindowScene class]]) {
+                          UIWindowScene *ws = (UIWindowScene *)scene;
+                          for (UIWindow *w in ws.windows) {
+                              if (!w.hidden && w.rootViewController != nil) {
+                                  win = w;
+                                  if (w.isKeyWindow) break;
+                              }
+                          }
+                      }
+                  }
               }
-          }
-
-          - (void)presentMenuFromWindow:(UIWindow *)win {
-              UIViewController *host = KometTopVC(win);
-              if (host == nil || [host isKindOfClass:[UIAlertController class]]) return;
-
-              BOOL antiDel   = KometBool(kKometAntiDelete, YES);
-              BOOL ghostTyp  = KometBool(kKometGhostTyping, YES);
-              BOOL ghostStor = KometBool(kKometGhostStories, YES);
-              BOOL antiRead  = KometBool(kKometAntiRead, NO);
-              BOOL liquidBar = KometBool(kKometLiquidTabBar, YES);
-
-              UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"Komet Mod (MAX)"
-                                                                             message:@"\u0423\u0434\u0435\u0440\u0436\u0438\u0432\u0430\u0439\u0442\u0435 \u0442\u0430\u0431\u0431\u0430\u0440 \u0434\u043b\u044f \u043e\u0442\u043a\u0440\u044b\u0442\u0438\u044f \u044d\u0442\u043e\u0433\u043e \u043c\u0435\u043d\u044e"
-                                                                      preferredStyle:UIAlertControllerStyleAlert];
-
-              [sheet addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"%@ \u0421\u043e\u0445\u0440\u0430\u043d\u044f\u0442\u044c \u0443\u0434\u0430\u043b\u0451\u043d\u043d\u044b\u0435", antiDel ? @"\u2705" : @"\u2b1c"]
-                                                        style:UIAlertActionStyleDefault
-                                                      handler:^(UIAlertAction *a) {
-                  KometSetBool(kKometAntiDelete, !antiDel);
-              }]];
-
-              [sheet addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"%@ \u0421\u043a\u0440\u044b\u0442\u044c \u00ab\u043f\u0435\u0447\u0430\u0442\u0430\u0435\u0442...\u00bb", ghostTyp ? @"\u2705" : @"\u2b1c"]
-                                                        style:UIAlertActionStyleDefault
-                                                      handler:^(UIAlertAction *a) {
-                  KometSetBool(kKometGhostTyping, !ghostTyp);
-              }]];
-
-              [sheet addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"%@ \u0410\u043d\u043e\u043d\u0438\u043c\u043d\u044b\u0435 \u0438\u0441\u0442\u043e\u0440\u0438\u0438", ghostStor ? @"\u2705" : @"\u2b1c"]
-                                                        style:UIAlertActionStyleDefault
-                                                      handler:^(UIAlertAction *a) {
-                  KometSetBool(kKometGhostStories, !ghostStor);
-              }]];
-
-              [sheet addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"%@ \u041d\u0435 \u0447\u0438\u0442\u0430\u0442\u044c \u0441\u043e\u043e\u0431\u0449\u0435\u043d\u0438\u044f (Anti-Read)", antiRead ? @"\u2705" : @"\u2b1c"]
-                                                        style:UIAlertActionStyleDefault
-                                                      handler:^(UIAlertAction *a) {
-                  KometSetBool(kKometAntiRead, !antiRead);
-              }]];
-
-              [sheet addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"%@ Liquid Glass TabBar (\u043f\u0435\u0440\u0435\u0437\u0430\u043f\u0443\u0441\u043a)", liquidBar ? @"\u2705" : @"\u2b1c"]
-                                                        style:UIAlertActionStyleDefault
-                                                      handler:^(UIAlertAction *a) {
-                  KometSetBool(kKometLiquidTabBar, !liquidBar);
-              }]];
-
-              [sheet addAction:[UIAlertAction actionWithTitle:@"\u0417\u0430\u043a\u0440\u044b\u0442\u044c"
-                                                        style:UIAlertActionStyleCancel
-                                                      handler:nil]];
-
-              [host presentViewController:sheet animated:YES completion:nil];
+              if (!win) win = app.keyWindow;
+              UIViewController *top = win.rootViewController;
+              while (top.presentedViewController != nil) {
+                  top = top.presentedViewController;
+              }
+              if (!top || [top isKindOfClass:[KometSettingsViewController class]]) return;
+              KometSettingsViewController *kvc = [[[KometSettingsViewController alloc] init] autorelease];
+              UINavigationController *nav = [[[UINavigationController alloc] initWithRootViewController:kvc] autorelease];
+              [top presentViewController:nav animated:YES completion:nil];
           }
 
           @end
 
-          // =========================================================================
-          // 1. Anti-Delete Hooks (YAQINMessageDeleteListener)
-          // =========================================================================
           static IMP gOrigMsgsDeleted = NULL;
           static IMP gOrigCommentsDeleted = NULL;
           static IMP gOrigDelayedDeleted = NULL;
+          static IMP gOrigDeleteNotifInit = NULL;
+
+          static void KometExtractIdsFromArray(id obj) {
+              if ([obj isKindOfClass:[NSArray class]] || [obj isKindOfClass:[NSSet class]]) {
+                  for (id item in obj) {
+                      if ([item respondsToSelector:@selector(serverId)]) {
+                          KometMarkMessageIdDeleted([item performSelector:@selector(serverId)]);
+                      }
+                      if ([item respondsToSelector:@selector(primaryKey)]) {
+                          KometMarkMessageIdDeleted([item performSelector:@selector(primaryKey)]);
+                      }
+                      if ([item isKindOfClass:[NSNumber class]] || [item isKindOfClass:[NSString class]]) {
+                          KometMarkMessageIdDeleted(item);
+                      }
+                  }
+              }
+          }
+
+          static id Hook_DeleteNotifInitWithDict(id self, SEL _cmd, id dict) {
+              id res = ((id (*)(id, SEL, id))gOrigDeleteNotifInit)(self, _cmd, dict);
+              if (KometBool(kKometViewDeleted, YES) && [dict isKindOfClass:[NSDictionary class]]) {
+                  KometExtractIdsFromArray(dict[@"messageIds"]);
+              }
+              return res;
+          }
 
           static void Hook_MessagesDeleted(id self, SEL _cmd, id msgs, id chat) {
-              if (KometBool(kKometAntiDelete, YES)) {
+              if (KometBool(kKometViewDeleted, YES)) {
+                  KometExtractIdsFromArray(msgs);
                   return;
               }
               ((void (*)(id, SEL, id, id))gOrigMsgsDeleted)(self, _cmd, msgs, chat);
           }
 
           static void Hook_CommentsDeleted(id self, SEL _cmd, id comments, id chat, id postId) {
-              if (KometBool(kKometAntiDelete, YES)) {
+              if (KometBool(kKometViewDeleted, YES)) {
+                  KometExtractIdsFromArray(comments);
                   return;
               }
               ((void (*)(id, SEL, id, id, id))gOrigCommentsDeleted)(self, _cmd, comments, chat, postId);
           }
 
           static void Hook_DelayedDeleted(id self, SEL _cmd, id msgs) {
-              if (KometBool(kKometAntiDelete, YES)) {
+              if (KometBool(kKometViewDeleted, YES)) {
+                  KometExtractIdsFromArray(msgs);
                   return;
               }
               ((void (*)(id, SEL, id))gOrigDelayedDeleted)(self, _cmd, msgs);
           }
 
-          // =========================================================================
-          // 2. Ghost Typing Hook (YAQINChatTypingSender)
-          // =========================================================================
-          static IMP gOrigStartTyping = NULL;
+          static IMP gOrigShownText = NULL;
+          static IMP gOrigMergeFromServer = NULL;
 
-          static void Hook_StartSendingTyping(id self, SEL _cmd, long long type, id chat, id key) {
-              if (KometBool(kKometGhostTyping, YES)) {
-                  return;
+          static void Hook_MergeWithMessageFromServer(id self, SEL _cmd, id serverMsg, BOOL updateReactions) {
+              if (KometBool(kKometViewRedacted, YES) && serverMsg != nil) {
+                  NSString *oldText = gOrigShownText ? ((NSString *(*)(id, SEL))gOrigShownText)(self, @selector(shownText)) : nil;
+                  NSString *newText = gOrigShownText ? ((NSString *(*)(id, SEL))gOrigShownText)(serverMsg, @selector(shownText)) : nil;
+                  if (oldText.length > 0 && newText.length > 0 && ![oldText isEqualToString:newText]) {
+                      id sid = [self respondsToSelector:@selector(serverId)] ? [self performSelector:@selector(serverId)] : nil;
+                      if (sid != nil) {
+                          KometRecordEditHistory([sid description], oldText);
+                      }
+                  }
               }
-              ((void (*)(id, SEL, long long, id, id))gOrigStartTyping)(self, _cmd, type, chat, key);
+              ((void (*)(id, SEL, id, BOOL))gOrigMergeFromServer)(self, _cmd, serverMsg, updateReactions);
           }
 
-          // =========================================================================
-          // 3. MAX Protocol Outgoing Packet Filter (YAQINPNWClient)
-          //    Opcodes from KometTeam/Komet opcode_map.dart:
-          //    50  = CHAT_MARK (Read Receipt)
-          //    65  = MSG_TYPING (Typing Indicator)
-          //    214 = STORIES_MARK (Story View Receipt)
-          // =========================================================================
-          static IMP gOrigSendCmdRetry = NULL;
-          static IMP gOrigSendCmdAck = NULL;
+          static NSString *Hook_ShownText(id self, SEL _cmd) {
+              NSString *text = ((NSString *(*)(id, SEL))gOrigShownText)(self, _cmd);
+              if (text == nil) return nil;
 
-          static BOOL KometShouldBlockOpcode(unsigned short opcode) {
-              if (opcode == 65 && KometBool(kKometGhostTyping, YES)) return YES;
-              if (opcode == 214 && KometBool(kKometGhostStories, YES)) return YES;
-              if (opcode == 50 && KometBool(kKometAntiRead, NO)) return YES;
+              id sid = [self respondsToSelector:@selector(serverId)] ? [self performSelector:@selector(serverId)] : nil;
+              id pk  = [self respondsToSelector:@selector(primaryKey)] ? [self performSelector:@selector(primaryKey)] : nil;
+
+              if (KometBool(kKometViewRedacted, YES) && sid != nil) {
+                  NSString *oldText = KometGetEditHistory([sid description]);
+                  if (oldText.length > 0 && [text rangeOfString:oldText].location == NSNotFound) {
+                      text = [NSString stringWithFormat:@"%@\n(\u0440\u0435\u0434. \u0431\u044b\u043b\u043e: %@)", text, oldText];
+                  }
+              }
+
+              if (KometBool(kKometViewDeleted, YES) && (KometIsMessageIdDeleted(sid) || KometIsMessageIdDeleted(pk))) {
+                  if ([text rangeOfString:kKometDeletedMarker].location == NSNotFound) {
+                      text = [text stringByAppendingString:kKometDeletedMarker];
+                  }
+              }
+              return text;
+          }
+
+          static IMP gOrigCellApplyLayout = NULL;
+          static IMP gOrigCellPrepareReuse = NULL;
+
+          static BOOL KometViewTreeHasDeletedMarker(UIView *view, int depth) {
+              if (view == nil || depth > 8) return NO;
+              if ([view isKindOfClass:[UILabel class]]) {
+                  NSString *t = ((UILabel *)view).text;
+                  if (t != nil && [t rangeOfString:kKometDeletedMarker].location != NSNotFound) return YES;
+              } else if ([view isKindOfClass:[UITextView class]]) {
+                  NSString *t = ((UITextView *)view).text;
+                  if (t != nil && [t rangeOfString:kKometDeletedMarker].location != NSNotFound) return YES;
+              }
+              NSString *al = view.accessibilityLabel;
+              if (al != nil && [al rangeOfString:kKometDeletedMarker].location != NSNotFound) return YES;
+              for (UIView *sub in view.subviews) {
+                  if (KometViewTreeHasDeletedMarker(sub, depth + 1)) return YES;
+              }
               return NO;
           }
 
-          static unsigned int Hook_SendCommandRetry(id self, SEL _cmd, unsigned short opcode, id data, BOOL retry, id ack) {
-              if (KometShouldBlockOpcode(opcode)) {
-                  return 0;
+          static UIView *KometFindTimeAndStatusView(UIView *view, int depth) {
+              if (view == nil || depth > 8) return nil;
+              NSString *cls = NSStringFromClass([view class]);
+              if (cls != nil && [cls rangeOfString:@"MessageTimeAndStatusView"].location != NSNotFound) {
+                  return view;
               }
-              return ((unsigned int (*)(id, SEL, unsigned short, id, BOOL, id))gOrigSendCmdRetry)(self, _cmd, opcode, data, retry, ack);
+              for (UIView *sub in view.subviews) {
+                  UIView *found = KometFindTimeAndStatusView(sub, depth + 1);
+                  if (found != nil) return found;
+              }
+              return nil;
+          }
+
+          static void KometStyleDeletedMessageCell(UICollectionViewCell *cell) {
+              if (![cell isKindOfClass:[UICollectionViewCell class]]) return;
+              BOOL isDel = KometBool(kKometViewDeleted, YES) && KometViewTreeHasDeletedMarker(cell.contentView, 0);
+              cell.contentView.alpha = isDel ? 0.55 : 1.0;
+
+              UIView *timeView = KometFindTimeAndStatusView(cell.contentView, 0);
+              if (timeView == nil) return;
+
+              UIImageView *trash = (UIImageView *)[timeView viewWithTag:kKometTrashIconTag];
+              if (isDel) {
+                  timeView.clipsToBounds = NO;
+                  if (trash == nil) {
+                      UIImage *img = [UIImage systemImageNamed:@"trash"];
+                      trash = [[[UIImageView alloc] initWithImage:img] autorelease];
+                      trash.tag = kKometTrashIconTag;
+                      trash.contentMode = UIViewContentModeScaleAspectFit;
+                      trash.tintColor = [UIColor secondaryLabelColor];
+                      [timeView addSubview:trash];
+                  }
+                  trash.hidden = NO;
+                  CGFloat h = timeView.bounds.size.height;
+                  CGFloat w = timeView.bounds.size.width;
+                  trash.frame = CGRectMake(w + 2.0, (h - 11.0) * 0.5, 11.0, 11.0);
+              } else if (trash != nil) {
+                  trash.hidden = YES;
+              }
+          }
+
+          static void Hook_CellApplyLayout(id self, SEL _cmd, id attrs) {
+              ((void (*)(id, SEL, id))gOrigCellApplyLayout)(self, _cmd, attrs);
+              dispatch_async(dispatch_get_main_queue(), ^{
+                  KometStyleDeletedMessageCell((UICollectionViewCell *)self);
+              });
+          }
+
+          static void Hook_CellPrepareForReuse(id self, SEL _cmd) {
+              ((void (*)(id, SEL))gOrigCellPrepareReuse)(self, _cmd);
+              if ([self isKindOfClass:[UICollectionViewCell class]]) {
+                  UICollectionViewCell *cell = (UICollectionViewCell *)self;
+                  cell.contentView.alpha = 1.0;
+                  UIView *trash = [cell.contentView viewWithTag:kKometTrashIconTag];
+                  if (trash) trash.hidden = YES;
+              }
+          }
+
+          static IMP gOrigDateStringFromDate = NULL;
+
+          static NSString *Hook_DateStringFromDate(NSDateFormatter *self, SEL _cmd, NSDate *date) {
+              if (KometBool(kKometFullTimestamp, NO) && date != nil) {
+                  NSString *fmt = self.dateFormat;
+                  if ([fmt isEqualToString:@"HH:mm"] || [fmt isEqualToString:@"H:mm"]) {
+                      self.dateFormat = @"HH:mm:ss";
+                      NSString *res = ((NSString *(*)(id, SEL, id))gOrigDateStringFromDate)(self, _cmd, date);
+                      self.dateFormat = fmt;
+                      return res;
+                  }
+              }
+              return ((NSString *(*)(id, SEL, id))gOrigDateStringFromDate)(self, _cmd, date);
+          }
+
+          static IMP gOrigStartTyping = NULL;
+          static IMP gOrigSendCmdRetry = NULL;
+          static IMP gOrigSendCmdAck = NULL;
+
+          static void Hook_StartSendingTyping(id self, SEL _cmd, long long type, id chat, id key) {
+              if (KometBool(kKometGhostMode, YES)) return;
+              ((void (*)(id, SEL, long long, id, id))gOrigStartTyping)(self, _cmd, type, chat, key);
+          }
+
+          static id KometFilterOutgoingPayload(unsigned short opcode, id data, BOOL *shouldBlock) {
+              *shouldBlock = NO;
+              if (opcode == 65 && KometBool(kKometGhostMode, YES)) { *shouldBlock = YES; return data; }
+              if (opcode == 214 && KometBool(kKometGhostStories, YES)) { *shouldBlock = YES; return data; }
+              if (opcode == 50 && KometBool(kKometAntiRead, NO)) { *shouldBlock = YES; return data; }
+              if (opcode == 1 && KometBool(kKometGhostMode, YES) && [data isKindOfClass:[NSDictionary class]]) {
+                  NSMutableDictionary *m = [[data mutableCopy] autorelease];
+                  if (m[@"interactive"] != nil) {
+                      m[@"interactive"] = @NO;
+                  }
+                  return m;
+              }
+              return data;
+          }
+
+          static unsigned int Hook_SendCommandRetry(id self, SEL _cmd, unsigned short opcode, id data, BOOL retry, id ack) {
+              BOOL block = NO;
+              id filtered = KometFilterOutgoingPayload(opcode, data, &block);
+              if (block) return 0;
+              return ((unsigned int (*)(id, SEL, unsigned short, id, BOOL, id))gOrigSendCmdRetry)(self, _cmd, opcode, filtered, retry, ack);
           }
 
           static unsigned int Hook_SendCommandAck(id self, SEL _cmd, unsigned short opcode, id data, id ack) {
-              if (KometShouldBlockOpcode(opcode)) {
-                  return 0;
-              }
-              return ((unsigned int (*)(id, SEL, unsigned short, id, id))gOrigSendCmdAck)(self, _cmd, opcode, data, ack);
+              BOOL block = NO;
+              id filtered = KometFilterOutgoingPayload(opcode, data, &block);
+              if (block) return 0;
+              return ((unsigned int (*)(id, SEL, unsigned short, id, id))gOrigSendCmdAck)(self, _cmd, opcode, filtered, ack);
           }
-
-          // =========================================================================
-          // 4. Native iOS 26/27 Liquid Glass UITabBar Enabler
-          //    Hooks YAQINTabBarController & TabBarController (UITabBarController subclasses)
-          // =========================================================================
-          static const void *kKometTabBarSetupKey = &kKometTabBarSetupKey;
 
           static void KometHideCustomTabBarsInView(UIView *root) {
               if (root == nil) return;
@@ -237,7 +544,7 @@ jobs:
               }
           }
 
-          static UIImage *KometFallbackSymbolForIndex(NSUInteger idx, NSUInteger total, NSString *title) {
+          static UIImage *KometFallbackSymbolForIndex(NSUInteger idx, NSString *title) {
               NSString *t = title ? [title lowercaseString] : @"";
               NSString *sym = nil;
               if ([t rangeOfString:@"\u0447\u0430\u0442"].location != NSNotFound || [t rangeOfString:@"chat"].location != NSNotFound) {
@@ -246,7 +553,7 @@ jobs:
                   sym = @"person.2.fill";
               } else if ([t rangeOfString:@"\u0437\u0432\u043e\u043d"].location != NSNotFound || [t rangeOfString:@"call"].location != NSNotFound) {
                   sym = @"phone.fill";
-              } else if ([t rangeOfString:@"\u043d\u0430\u0441\u0442\u0440"].location != NSNotFound || [t rangeOfString:@"\u043f\u0440\u043e\u0444"].location != NSNotFound || [t rangeOfString:@"setting"].location != NSNotFound || [t rangeOfString:@"profile"].location != NSNotFound) {
+              } else if ([t rangeOfString:@"\u043d\u0430\u0441\u0442\u0440"].location != NSNotFound || [t rangeOfString:@"\u043f\u0440\u043e\u0444"].location != NSNotFound || [t rangeOfString:@"setting"].location != NSNotFound) {
                   sym = @"gearshape.fill";
               } else {
                   NSArray *defaults = @[@"person.2.fill", @"phone.fill", @"message.fill", @"gearshape.fill", @"sparkles"];
@@ -255,14 +562,50 @@ jobs:
               return [UIImage systemImageNamed:sym];
           }
 
-          static void KometApplyNativeLiquidGlassTabBar(UITabBarController *tbc) {
+          static void KometInjectSettingsMenuButton(UITabBarController *tbc) {
+              NSArray<UIViewController *> *vcs = tbc.viewControllers;
+              if (vcs.count == 0) return;
+              UIViewController *settingsTab = vcs.lastObject;
+              UIViewController *rootVC = settingsTab;
+              if ([settingsTab isKindOfClass:[UINavigationController class]]) {
+                  rootVC = ((UINavigationController *)settingsTab).viewControllers.firstObject;
+              }
+              if (rootVC == nil) return;
+              if (objc_getAssociatedObject(rootVC, kKometSettingsInjectedKey) != nil) return;
+              objc_setAssociatedObject(rootVC, kKometSettingsInjectedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+              UIImage *spark = [UIImage systemImageNamed:@"sparkles"];
+              UIBarButtonItem *kometBtn = [[[UIBarButtonItem alloc]
+                  initWithImage:spark
+                          style:UIBarButtonItemStylePlain
+                         target:[KometMenuLauncher shared]
+                         action:@selector(openKometSettings:)] autorelease];
+              kometBtn.accessibilityLabel = @"Komet Mod";
+
+              NSArray *existingRight = rootVC.navigationItem.rightBarButtonItems;
+              if (existingRight.count > 0) {
+                  NSMutableArray *arr = [NSMutableArray arrayWithArray:existingRight];
+                  [arr addObject:kometBtn];
+                  rootVC.navigationItem.rightBarButtonItems = arr;
+              } else {
+                  rootVC.navigationItem.rightBarButtonItem = kometBtn;
+              }
+          }
+
+          static void KometApplyNativeLiquidGlassTabBar(UITabBarController *tbc, BOOL forceUnhide) {
               if (![tbc isKindOfClass:[UITabBarController class]]) return;
+              KometInjectSettingsMenuButton(tbc);
               if (!KometBool(kKometLiquidTabBar, YES)) return;
 
               KometHideCustomTabBarsInView(tbc.view);
 
               UITabBar *tb = tbc.tabBar;
               if (tb != nil) {
+                  if (forceUnhide) {
+                      tb.hidden = NO;
+                      tb.alpha = 1.0;
+                      tb.userInteractionEnabled = YES;
+                  }
                   tb.backgroundImage = nil;
                   tb.shadowImage = nil;
                   tb.backgroundColor = [UIColor clearColor];
@@ -277,14 +620,6 @@ jobs:
                       }
                   }
                   [tbc.view bringSubviewToFront:tb];
-
-                  if (objc_getAssociatedObject(tb, kKometTabBarSetupKey) == nil) {
-                      objc_setAssociatedObject(tb, kKometTabBarSetupKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                      UILongPressGestureRecognizer *lp = [[[UILongPressGestureRecognizer alloc] initWithTarget:[KometMenuHelper shared]
-                                                                                                        action:@selector(handleTabBarLongPress:)] autorelease];
-                      lp.minimumPressDuration = 0.6;
-                      [tb addGestureRecognizer:lp];
-                  }
               }
 
               NSArray<UIViewController *> *vcs = tbc.viewControllers;
@@ -293,7 +628,7 @@ jobs:
                   UITabBarItem *item = vc.tabBarItem;
                   if (item.image == nil) {
                       NSString *title = item.title ?: vc.title;
-                      UIImage *img = KometFallbackSymbolForIndex(i, vcs.count, title);
+                      UIImage *img = KometFallbackSymbolForIndex(i, title);
                       if (img != nil) {
                           item.image = img;
                           item.selectedImage = img;
@@ -302,71 +637,69 @@ jobs:
               }
           }
 
-          static IMP gOrigSetCustomHidden_YAQIN = NULL;
-          static IMP gOrigSetCustomHidden_Base  = NULL;
-          static IMP gOrigViewDidAppear_YAQIN   = NULL;
-          static IMP gOrigViewDidAppear_Base    = NULL;
-          static IMP gOrigLayout_YAQIN          = NULL;
-          static IMP gOrigLayout_Base           = NULL;
+          static IMP gOrigSetCustomHidden_Y = NULL, gOrigSetCustomHidden_B = NULL;
+          static IMP gOrigViewDidLoad_Y = NULL,     gOrigViewDidLoad_B = NULL;
+          static IMP gOrigViewDidAppear_Y = NULL,   gOrigViewDidAppear_B = NULL;
+          static IMP gOrigLayout_Y = NULL,          gOrigLayout_B = NULL;
+          static IMP gOrigSetVCs_Y = NULL,          gOrigSetVCs_B = NULL;
 
-          static void Hook_SetCustomTabBarHidden_YAQIN(id self, SEL _cmd, BOOL hidden) {
+          static void Hook_SetCustomHidden_Y(id self, SEL _cmd, BOOL hidden) {
               if (KometBool(kKometLiquidTabBar, YES) && [self isKindOfClass:[UITabBarController class]]) {
-                  ((void (*)(id, SEL, BOOL))gOrigSetCustomHidden_YAQIN)(self, _cmd, YES);
+                  ((void (*)(id, SEL, BOOL))gOrigSetCustomHidden_Y)(self, _cmd, YES);
                   UITabBarController *tbc = (UITabBarController *)self;
                   tbc.tabBar.hidden = hidden;
                   tbc.tabBar.alpha = hidden ? 0.0 : 1.0;
                   tbc.tabBar.userInteractionEnabled = !hidden;
-                  KometHideCustomTabBarsInView(tbc.view);
-                  if (!hidden) {
-                      KometApplyNativeLiquidGlassTabBar(tbc);
-                  }
+                  KometApplyNativeLiquidGlassTabBar(tbc, !hidden);
                   return;
               }
-              ((void (*)(id, SEL, BOOL))gOrigSetCustomHidden_YAQIN)(self, _cmd, hidden);
+              ((void (*)(id, SEL, BOOL))gOrigSetCustomHidden_Y)(self, _cmd, hidden);
           }
 
-          static void Hook_SetCustomTabBarHidden_Base(id self, SEL _cmd, BOOL hidden) {
+          static void Hook_SetCustomHidden_B(id self, SEL _cmd, BOOL hidden) {
               if (KometBool(kKometLiquidTabBar, YES) && [self isKindOfClass:[UITabBarController class]]) {
-                  ((void (*)(id, SEL, BOOL))gOrigSetCustomHidden_Base)(self, _cmd, YES);
+                  ((void (*)(id, SEL, BOOL))gOrigSetCustomHidden_B)(self, _cmd, YES);
                   UITabBarController *tbc = (UITabBarController *)self;
                   tbc.tabBar.hidden = hidden;
                   tbc.tabBar.alpha = hidden ? 0.0 : 1.0;
                   tbc.tabBar.userInteractionEnabled = !hidden;
-                  KometHideCustomTabBarsInView(tbc.view);
-                  if (!hidden) {
-                      KometApplyNativeLiquidGlassTabBar(tbc);
-                  }
+                  KometApplyNativeLiquidGlassTabBar(tbc, !hidden);
                   return;
               }
-              ((void (*)(id, SEL, BOOL))gOrigSetCustomHidden_Base)(self, _cmd, hidden);
+              ((void (*)(id, SEL, BOOL))gOrigSetCustomHidden_B)(self, _cmd, hidden);
           }
 
-          static void Hook_ViewDidAppear_YAQIN(id self, SEL _cmd, BOOL animated) {
-              ((void (*)(id, SEL, BOOL))gOrigViewDidAppear_YAQIN)(self, _cmd, animated);
-              if ([self isKindOfClass:[UITabBarController class]]) {
-                  KometApplyNativeLiquidGlassTabBar((UITabBarController *)self);
-              }
+          static void Hook_ViewDidLoad_Y(id self, SEL _cmd) {
+              ((void (*)(id, SEL))gOrigViewDidLoad_Y)(self, _cmd);
+              KometApplyNativeLiquidGlassTabBar((UITabBarController *)self, YES);
           }
-
-          static void Hook_ViewDidAppear_Base(id self, SEL _cmd, BOOL animated) {
-              ((void (*)(id, SEL, BOOL))gOrigViewDidAppear_Base)(self, _cmd, animated);
-              if ([self isKindOfClass:[UITabBarController class]]) {
-                  KometApplyNativeLiquidGlassTabBar((UITabBarController *)self);
-              }
+          static void Hook_ViewDidLoad_B(id self, SEL _cmd) {
+              ((void (*)(id, SEL))gOrigViewDidLoad_B)(self, _cmd);
+              KometApplyNativeLiquidGlassTabBar((UITabBarController *)self, YES);
           }
-
-          static void Hook_Layout_YAQIN(id self, SEL _cmd) {
-              ((void (*)(id, SEL))gOrigLayout_YAQIN)(self, _cmd);
-              if (KometBool(kKometLiquidTabBar, YES) && [self isKindOfClass:[UITabBarController class]]) {
-                  KometHideCustomTabBarsInView(((UITabBarController *)self).view);
-              }
+          static void Hook_ViewDidAppear_Y(id self, SEL _cmd, BOOL anim) {
+              ((void (*)(id, SEL, BOOL))gOrigViewDidAppear_Y)(self, _cmd, anim);
+              KometApplyNativeLiquidGlassTabBar((UITabBarController *)self, YES);
           }
-
-          static void Hook_Layout_Base(id self, SEL _cmd) {
-              ((void (*)(id, SEL))gOrigLayout_Base)(self, _cmd);
-              if (KometBool(kKometLiquidTabBar, YES) && [self isKindOfClass:[UITabBarController class]]) {
-                  KometHideCustomTabBarsInView(((UITabBarController *)self).view);
-              }
+          static void Hook_ViewDidAppear_B(id self, SEL _cmd, BOOL anim) {
+              ((void (*)(id, SEL, BOOL))gOrigViewDidAppear_B)(self, _cmd, anim);
+              KometApplyNativeLiquidGlassTabBar((UITabBarController *)self, YES);
+          }
+          static void Hook_Layout_Y(id self, SEL _cmd) {
+              ((void (*)(id, SEL))gOrigLayout_Y)(self, _cmd);
+              KometApplyNativeLiquidGlassTabBar((UITabBarController *)self, NO);
+          }
+          static void Hook_Layout_B(id self, SEL _cmd) {
+              ((void (*)(id, SEL))gOrigLayout_B)(self, _cmd);
+              KometApplyNativeLiquidGlassTabBar((UITabBarController *)self, NO);
+          }
+          static void Hook_SetVCs_Y(id self, SEL _cmd, id vcs) {
+              ((void (*)(id, SEL, id))gOrigSetVCs_Y)(self, _cmd, vcs);
+              KometApplyNativeLiquidGlassTabBar((UITabBarController *)self, YES);
+          }
+          static void Hook_SetVCs_B(id self, SEL _cmd, id vcs) {
+              ((void (*)(id, SEL, id))gOrigSetVCs_B)(self, _cmd, vcs);
+              KometApplyNativeLiquidGlassTabBar((UITabBarController *)self, YES);
           }
 
           static void KometHookMethod(const char *clsName, const char *selName, IMP newImp, IMP *origOut) {
@@ -381,27 +714,35 @@ jobs:
           __attribute__((constructor))
           static void KometYaqinModInit(void) {
               NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+              KometLoadStores();
 
-              // 1. Anti-Delete
+              KometHookMethod("YAQINMessageDeleteNotification", "initWithDictionary:", (IMP)Hook_DeleteNotifInitWithDict, &gOrigDeleteNotifInit);
               KometHookMethod("YAQINMessageDeleteListener", "_messagesDeleted:inChat:", (IMP)Hook_MessagesDeleted, &gOrigMsgsDeleted);
               KometHookMethod("YAQINMessageDeleteListener", "_commentsDeleted:inChat:postId:", (IMP)Hook_CommentsDeleted, &gOrigCommentsDeleted);
               KometHookMethod("YAQINMessageDeleteListener", "_delayedMessagesDeleted:", (IMP)Hook_DelayedDeleted, &gOrigDelayedDeleted);
 
-              // 2. Ghost Typing
-              KometHookMethod("YAQINChatTypingSender", "startSendingTypingWithType:inChat:key:", (IMP)Hook_StartSendingTyping, &gOrigStartTyping);
+              KometHookMethod("YAQINMessage", "shownText", (IMP)Hook_ShownText, &gOrigShownText);
+              KometHookMethod("YAQINMessage", "mergeWithMessageFromServer:updateReactions:", (IMP)Hook_MergeWithMessageFromServer, &gOrigMergeFromServer);
+              KometHookMethod("_TtC13ChatHistoryUI11MessageCell", "applyLayoutAttributes:", (IMP)Hook_CellApplyLayout, &gOrigCellApplyLayout);
+              KometHookMethod("_TtC13ChatHistoryUI11MessageCell", "prepareForReuse", (IMP)Hook_CellPrepareForReuse, &gOrigCellPrepareReuse);
 
-              // 3. MAX Protocol Filter (Anti-Read / Ghost Typing / Ghost Stories)
+              KometHookMethod("NSDateFormatter", "stringFromDate:", (IMP)Hook_DateStringFromDate, &gOrigDateStringFromDate);
+
+              KometHookMethod("YAQINChatTypingSender", "startSendingTypingWithType:inChat:key:", (IMP)Hook_StartSendingTyping, &gOrigStartTyping);
               KometHookMethod("YAQINPNWClient", "sendCommand:withData:retry:ack:", (IMP)Hook_SendCommandRetry, &gOrigSendCmdRetry);
               KometHookMethod("YAQINPNWClient", "sendCommand:withData:ack:", (IMP)Hook_SendCommandAck, &gOrigSendCmdAck);
 
-              // 4. Native Liquid Glass TabBar
-              KometHookMethod("_TtC10YAQINUIKit21YAQINTabBarController", "setCustomTabBarHidden:", (IMP)Hook_SetCustomTabBarHidden_YAQIN, &gOrigSetCustomHidden_YAQIN);
-              KometHookMethod("_TtC10YAQINUIKit21YAQINTabBarController", "viewDidAppear:", (IMP)Hook_ViewDidAppear_YAQIN, &gOrigViewDidAppear_YAQIN);
-              KometHookMethod("_TtC10YAQINUIKit21YAQINTabBarController", "viewWillLayoutSubviews", (IMP)Hook_Layout_YAQIN, &gOrigLayout_YAQIN);
+              KometHookMethod("_TtC10YAQINUIKit21YAQINTabBarController", "setCustomTabBarHidden:", (IMP)Hook_SetCustomHidden_Y, &gOrigSetCustomHidden_Y);
+              KometHookMethod("_TtC10YAQINUIKit21YAQINTabBarController", "viewDidLoad", (IMP)Hook_ViewDidLoad_Y, &gOrigViewDidLoad_Y);
+              KometHookMethod("_TtC10YAQINUIKit21YAQINTabBarController", "viewDidAppear:", (IMP)Hook_ViewDidAppear_Y, &gOrigViewDidAppear_Y);
+              KometHookMethod("_TtC10YAQINUIKit21YAQINTabBarController", "viewWillLayoutSubviews", (IMP)Hook_Layout_Y, &gOrigLayout_Y);
+              KometHookMethod("_TtC10YAQINUIKit21YAQINTabBarController", "setViewControllers:", (IMP)Hook_SetVCs_Y, &gOrigSetVCs_Y);
 
-              KometHookMethod("_TtC10YAQINUIKit16TabBarController", "setCustomTabBarHidden:", (IMP)Hook_SetCustomTabBarHidden_Base, &gOrigSetCustomHidden_Base);
-              KometHookMethod("_TtC10YAQINUIKit16TabBarController", "viewDidAppear:", (IMP)Hook_ViewDidAppear_Base, &gOrigViewDidAppear_Base);
-              KometHookMethod("_TtC10YAQINUIKit16TabBarController", "viewDidLayoutSubviews", (IMP)Hook_Layout_Base, &gOrigLayout_Base);
+              KometHookMethod("_TtC10YAQINUIKit16TabBarController", "setCustomTabBarHidden:", (IMP)Hook_SetCustomHidden_B, &gOrigSetCustomHidden_B);
+              KometHookMethod("_TtC10YAQINUIKit16TabBarController", "viewDidLoad", (IMP)Hook_ViewDidLoad_B, &gOrigViewDidLoad_B);
+              KometHookMethod("_TtC10YAQINUIKit16TabBarController", "viewDidAppear:", (IMP)Hook_ViewDidAppear_B, &gOrigViewDidAppear_B);
+              KometHookMethod("_TtC10YAQINUIKit16TabBarController", "viewDidLayoutSubviews", (IMP)Hook_Layout_B, &gOrigLayout_B);
+              KometHookMethod("_TtC10YAQINUIKit16TabBarController", "setViewControllers:", (IMP)Hook_SetVCs_B, &gOrigSetVCs_B);
 
               [pool drain];
           }
@@ -417,6 +758,7 @@ jobs:
             -framework Foundation \
             -framework UIKit \
             -framework CoreGraphics \
+            -framework QuartzCore \
             -lobjc \
             -lSystem \
             KometYaqinMod.m \
@@ -425,10 +767,34 @@ jobs:
           /tmp/ldid -S out/KometYaqinMod.dylib
           ls -lh out/KometYaqinMod.dylib
 
-      - name: Upload KometYaqinMod.dylib
-        uses: actions/upload-artifact@v4
-        with:
-          name: KometYaqinMod-dylib
-          path: out/KometYaqinMod.dylib
-          if-no-files-found: error
-          compression-level: 0
+          curl -fL "https://github.com/FargoeBin/ghostgram/releases/download/max-yaqin-v1.3.0-komet-liquidglass-1/Max_Yaqin_1.3.0_Komet_LiquidGlass.ipa" -o orig.ipa
+          python3 - <<'PYEOF'
+          import zipfile
+          dylib_bytes = open("out/KometYaqinMod.dylib", "rb").read()
+          target = "Payload/Yaqin.app/Frameworks/KometYaqinMod.dylib"
+          with zipfile.ZipFile("orig.ipa", "r") as zin, zipfile.ZipFile("out/Max_Yaqin_1.3.0_Komet_LiquidGlass.ipa", "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zout:
+              for item in zin.infolist():
+                  if item.filename == target:
+                      continue
+                  zi = zipfile.ZipInfo(item.filename, date_time=item.date_time)
+                  zi.compress_type = item.compress_type
+                  zi.external_attr = item.external_attr
+                  zi.create_system = item.create_system
+                  zout.writestr(zi, zin.read(item.filename))
+              zi = zipfile.ZipInfo(target)
+              zi.compress_type = zipfile.ZIP_DEFLATED
+              zi.create_system = 3
+              zi.external_attr = (0o100755 << 16)
+              zout.writestr(zi, dylib_bytes)
+          PYEOF
+          ls -lh out/Max_Yaqin_1.3.0_Komet_LiquidGlass.ipa
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="max-yaqin-v1.3.0-komet-liquidglass-${GITHUB_RUN_NUMBER}"
+          gh release create "$TAG" out/Max_Yaqin_1.3.0_Komet_LiquidGlass.ipa out/KometYaqinMod.dylib \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "Max Yaqin 1.3.0 + Komet Mod + Native Liquid Glass (v${GITHUB_RUN_NUMBER})" \
+            --notes "KometYaqinMod v2: Native Liquid Glass TabBar from launch, dedicated Komet Mod Settings menu (sparkles icon in Settings top-right), Semi-transparent deleted messages with trash icon next to timestamp, Edit history, Full HH:mm:ss timestamp, Komet Ghost Mode (PING interactive=false + Hide Typing + Ghost Stories), Anti-Read."
