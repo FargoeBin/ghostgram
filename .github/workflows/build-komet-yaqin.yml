@@ -540,6 +540,7 @@ jobs:
           // ============================================================================
 
           static const NSInteger kKometSettingsRowTag      = 0x4B4D7372;
+          static const NSInteger kKometUnifiedCardTag      = 0x4B4D7563;
           static const void     *kKometOrigYKey            = &kKometOrigYKey;
           static const void     *kKometShiftedYKey         = &kKometShiftedYKey;
           static const void     *kKometInsetAddedKey       = &kKometInsetAddedKey;
@@ -547,12 +548,11 @@ jobs:
           static IMP gOrigCVLayoutSubviews = NULL;
 
           @interface KometSettingsRowView : UIControl
+          @property (nonatomic, retain) UIView *highlightOverlay;
           @property (nonatomic, retain) UIImageView *iconView;
           @property (nonatomic, retain) UILabel *titleLabel;
           @property (nonatomic, retain) UIImageView *chevronView;
           @property (nonatomic, retain) UIView *separatorView;
-          @property (nonatomic, retain) UIColor *normalBgColor;
-          @property (nonatomic, assign) BOOL embeddedInOutline;
           @property (nonatomic, assign) CGFloat iconLeadingX;
           @property (nonatomic, assign) CGFloat iconSize;
           @property (nonatomic, assign) CGFloat titleLeadingX;
@@ -566,16 +566,25 @@ jobs:
               self = [super initWithFrame:frame];
               if (self) {
                   self.tag = kKometSettingsRowTag;
+                  self.backgroundColor = [UIColor clearColor];
                   self.clipsToBounds = YES;
-                  self.layer.cornerRadius = 16.0;
+                  self.layer.cornerRadius = gCapturedCardRadius;
                   if (@available(iOS 13.0, *)) {
                       self.layer.cornerCurve = kCACornerCurveContinuous;
+                  }
+                  if (@available(iOS 11.0, *)) {
+                      self.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
                   }
                   self.iconLeadingX = 16.0;
                   self.iconSize = 24.0;
                   self.titleLeadingX = 56.0;
                   self.chevronTrailing = 16.0;
                   self.chevronSize = CGSizeMake(14.0, 14.0);
+
+                  self.highlightOverlay = [[[UIView alloc] initWithFrame:self.bounds] autorelease];
+                  self.highlightOverlay.userInteractionEnabled = NO;
+                  self.highlightOverlay.alpha = 0.0;
+                  [self addSubview:self.highlightOverlay];
 
                   UIImageSymbolConfiguration *iconCfg = [UIImageSymbolConfiguration configurationWithPointSize:19.0 weight:UIImageSymbolWeightMedium];
                   UIImage *spark = [UIImage systemImageNamed:@"sparkles" withConfiguration:iconCfg];
@@ -607,24 +616,23 @@ jobs:
           }
 
           - (void)dealloc {
+              [_highlightOverlay release];
               [_iconView release];
               [_titleLabel release];
               [_chevronView release];
               [_separatorView release];
-              [_normalBgColor release];
               [super dealloc];
           }
 
           - (void)setHighlighted:(BOOL)highlighted {
               [super setHighlighted:highlighted];
               BOOL isDark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
-              UIColor *hiColor = isDark ? [UIColor colorWithWhite:1.0 alpha:0.07] : [UIColor colorWithWhite:0.0 alpha:0.05];
-              UIColor *base = self.embeddedInOutline ? [UIColor clearColor] : (self.normalBgColor ?: [UIColor secondarySystemGroupedBackgroundColor]);
+              self.highlightOverlay.backgroundColor = isDark ? [UIColor colorWithWhite:1.0 alpha:0.08] : [UIColor colorWithWhite:0.0 alpha:0.06];
               if (highlighted) {
-                  self.backgroundColor = hiColor;
+                  self.highlightOverlay.alpha = 1.0;
               } else {
                   [UIView animateWithDuration:0.16 animations:^{
-                      self.backgroundColor = base;
+                      self.highlightOverlay.alpha = 0.0;
                   }];
               }
           }
@@ -633,6 +641,7 @@ jobs:
               [super layoutSubviews];
               CGFloat w = self.bounds.size.width;
               CGFloat h = self.bounds.size.height;
+              self.highlightOverlay.frame = self.bounds;
               self.iconView.frame = CGRectMake(self.iconLeadingX, (h - self.iconSize) * 0.5, self.iconSize, self.iconSize);
               CGFloat cw = self.chevronSize.width > 4.0 ? self.chevronSize.width : 12.0;
               CGFloat ch = self.chevronSize.height > 4.0 ? self.chevronSize.height : 14.0;
@@ -641,7 +650,7 @@ jobs:
               self.titleLabel.frame = CGRectMake(self.titleLeadingX, 0.0, MAX(40.0, w - self.titleLeadingX - rightPad), h);
               CGFloat sepH = 1.0 / [UIScreen mainScreen].scale;
               self.separatorView.frame = CGRectMake(self.titleLeadingX, h - sepH, MAX(0.0, w - self.titleLeadingX), sepH);
-              self.separatorView.hidden = !self.embeddedInOutline;
+              self.separatorView.hidden = NO;
           }
 
           @end
@@ -960,14 +969,8 @@ jobs:
               }
 
               if (foundCardBg != nil) {
-                  row.normalBgColor = foundCardBg;
-                  if (!row.highlighted) row.backgroundColor = foundCardBg;
                   [gCapturedCardBg release];
                   gCapturedCardBg = [foundCardBg retain];
-              } else if (row.normalBgColor == nil) {
-                  UIColor *fallbackBg = [UIColor secondarySystemGroupedBackgroundColor];
-                  row.normalBgColor = fallbackBg;
-                  row.backgroundColor = fallbackBg;
               }
               // Exact cornerRadius from OutlineDecorationView binary: 27.0 on iOS 26/27, 17.0 on older iOS
               gCapturedCardRadius = (NSClassFromString(@"UIGlassEffect") != Nil) ? 27.0 : 17.0;
@@ -978,29 +981,23 @@ jobs:
               if (gCapturedBorderCol != NULL) { CGColorRelease(gCapturedBorderCol); gCapturedBorderCol = NULL; }
               if (foundBorderC != NULL) gCapturedBorderCol = CGColorRetain(foundBorderC);
 
-              // Embed Komet Mod directly inside aboutOutline (combined card with "О приложении" + hairline separator!)
-              if (aboutOutline != nil) {
-                  row.embeddedInOutline = YES;
-                  if (!row.highlighted) row.backgroundColor = [UIColor clearColor];
-                  row.layer.borderWidth = 0.0;
-                  row.layer.borderColor = NULL;
-                  row.layer.cornerRadius = gCapturedCardRadius;
-                  if (@available(iOS 11.0, *)) {
-                      row.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
+              // Create ONE single unified card (radius 27.0, exact MAX card color) wrapping BOTH Komet Mod + О приложении!
+              UIView *unifiedCard = [cv viewWithTag:kKometUnifiedCardTag];
+              if (unifiedCard == nil) {
+                  unifiedCard = [[[UIView alloc] initWithFrame:CGRectZero] autorelease];
+                  unifiedCard.tag = kKometUnifiedCardTag;
+                  unifiedCard.userInteractionEnabled = NO;
+                  unifiedCard.clipsToBounds = YES;
+                  if (@available(iOS 13.0, *)) {
+                      unifiedCard.layer.cornerCurve = kCACornerCurveContinuous;
                   }
-              } else {
-                  row.embeddedInOutline = NO;
-                  if (foundCardBg != nil) {
-                      row.normalBgColor = foundCardBg;
-                      if (!row.highlighted) row.backgroundColor = foundCardBg;
-                  }
-                  row.layer.cornerRadius = gCapturedCardRadius;
-                  if (@available(iOS 11.0, *)) {
-                      row.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner | kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
-                  }
-                  row.layer.borderWidth = foundBorderW;
-                  row.layer.borderColor = foundBorderC;
+                  [cv insertSubview:unifiedCard atIndex:0];
               }
+              unifiedCard.backgroundColor = gCapturedCardBg ?: [UIColor secondarySystemGroupedBackgroundColor];
+              unifiedCard.layer.cornerRadius = gCapturedCardRadius;
+              unifiedCard.layer.borderWidth = foundBorderW;
+              unifiedCard.layer.borderColor = foundBorderC;
+              row.layer.cornerRadius = gCapturedCardRadius;
 
               // Copy exact icon, title (TextFrameView!) & chevron metrics directly from GenericFormCell ("Безопасность")
               if (styleCell != nil) {
@@ -1078,72 +1075,71 @@ jobs:
                   [row setNeedsLayout];
               }
 
+              UICollectionViewCell *aboutCell = [cv cellForItemAtIndexPath:aboutIP];
+              CGFloat aboutH = (aboutCell != nil && aboutCell.frame.size.height >= 44.0) ? aboutCell.frame.size.height : rowH;
+
+              // Hide original single-row decoration view(s) overlapping "О приложении"
+              if (aboutOutline != nil && !aboutOutline.hidden) {
+                  aboutOutline.hidden = YES;
+              }
+              for (UIView *sub in cv.subviews) {
+                  if (sub == row || sub == unifiedCard || sub == aboutCell) continue;
+                  if ([sub isKindOfClass:[UICollectionReusableView class]] && ![sub isKindOfClass:[UICollectionViewCell class]]) {
+                      CGRect sf = sub.frame;
+                      if (sf.size.height >= 40.0 && sf.size.height <= 90.0 && origCellY >= sf.origin.y - 8.0 && origCellY < CGRectGetMaxY(sf) + 4.0) {
+                          if (!sub.hidden) sub.hidden = YES;
+                      }
+                  }
+              }
+
+              // Frame ONE unified 27pt card behind BOTH Komet Mod (top) and О приложении (bottom)
+              CGRect unifiedFrame = CGRectMake(cardX, origCellY, cardW, rowH + aboutH);
+              if (!CGRectEqualToRect(unifiedCard.frame, unifiedFrame)) {
+                  unifiedCard.frame = unifiedFrame;
+              }
+              unifiedCard.hidden = NO;
+
               CGRect rowFrame = CGRectMake(cardX, origCellY, cardW, rowH);
               if (!CGRectEqualToRect(row.frame, rowFrame)) {
                   row.frame = rowFrame;
               }
               row.hidden = NO;
 
-              // Expand "О приложении"'s OutlineDecorationView height so ONE single card wraps BOTH Komet Mod & О приложении!
-              UICollectionViewCell *aboutCell = [cv cellForItemAtIndexPath:aboutIP];
-              if (aboutOutline != nil) {
-                  CGFloat targetOutlineH = origAboutOutlineH + rowH;
-                  if (fabs(aboutOutline.frame.size.height - targetOutlineH) > 0.5) {
-                      CGRect of = aboutOutline.frame;
-                      of.size.height = targetOutlineH;
-                      aboutOutline.frame = of;
-                      [aboutOutline setNeedsLayout];
-                      [aboutOutline layoutIfNeeded];
-                      objc_setAssociatedObject(aboutOutline, kKometShiftedYKey, @(targetOutlineH), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                  }
-                  UIView *aboutInner = KometFindOutlineInnerView(aboutOutline);
-                  if (aboutInner != nil && aboutInner != aboutOutline) {
-                      CGRect innerInCV = [aboutInner convertRect:aboutInner.bounds toView:cv];
-                      // Align Komet Mod row's exact top/left/width with the inner outline card
-                      CGRect alignedRowFrame = CGRectMake(innerInCV.origin.x, innerInCV.origin.y, innerInCV.size.width, rowH);
-                      if (!CGRectEqualToRect(row.frame, alignedRowFrame)) {
-                          row.frame = alignedRowFrame;
-                      }
-                      // Ensure aboutInner covers both rows completely
-                      CGFloat needInnerH = rowH + (aboutCell ? aboutCell.frame.size.height : rowH);
-                      if (aboutInner.frame.size.height < needInnerH - 1.0) {
-                          CGRect af2 = aboutInner.frame;
-                          af2.size.height = needInnerH;
-                          aboutInner.frame = af2;
-                      }
-                  }
-                  if (row.superview == cv) {
-                      NSUInteger idxRow = [cv.subviews indexOfObjectIdenticalTo:row];
-                      NSUInteger idxOut = [cv.subviews indexOfObjectIdenticalTo:aboutOutline];
-                      if (idxRow != NSNotFound && idxOut != NSNotFound && idxRow < idxOut) {
-                          [cv insertSubview:row aboveSubview:aboutOutline];
-                      }
-                  }
-              }
-              // Shift "О приложении" cell directly below Komet Mod inside the exact same card (flush, no gap!)
+              // Place "О приложении" cell directly below Komet Mod inside the same unifiedCard (flush, no gap!)
               if (aboutCell != nil) {
-                  CGFloat targetCellY = CGRectGetMaxY(row.frame);
+                  CGFloat targetCellY = origCellY + rowH;
                   if (fabs(aboutCell.frame.origin.y - targetCellY) > 0.5) {
                       CGRect af = aboutCell.frame;
                       af.origin.y = targetCellY;
                       aboutCell.frame = af;
                   }
-                  // If aboutCell has its own top corner radius, mask it to bottom corners only so the seam is invisible
-                  if (aboutCell.layer.cornerRadius > 0.0) {
-                      if (@available(iOS 11.0, *)) {
-                          aboutCell.layer.maskedCorners = kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
-                      }
+                  if (aboutCell.backgroundView != nil && !aboutCell.backgroundView.hidden) {
+                      aboutCell.backgroundView.hidden = YES;
                   }
-                  if (aboutCell.contentView.layer.cornerRadius > 0.0) {
-                      if (@available(iOS 11.0, *)) {
-                          aboutCell.contentView.layer.maskedCorners = kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
-                      }
+                  if (![aboutCell.backgroundColor isEqual:[UIColor clearColor]]) {
+                      aboutCell.backgroundColor = [UIColor clearColor];
+                  }
+                  if (![aboutCell.contentView.backgroundColor isEqual:[UIColor clearColor]]) {
+                      aboutCell.contentView.backgroundColor = [UIColor clearColor];
+                  }
+                  // Ensure unifiedCard stays strictly below both row and aboutCell
+                  NSUInteger idxCard = [cv.subviews indexOfObjectIdenticalTo:unifiedCard];
+                  NSUInteger idxAbout = [cv.subviews indexOfObjectIdenticalTo:aboutCell];
+                  if (idxCard != NSNotFound && idxAbout != NSNotFound && idxCard > idxAbout) {
+                      [cv insertSubview:unifiedCard belowSubview:aboutCell];
+                  }
+              }
+              if (row.superview == cv) {
+                  NSUInteger idxCard = [cv.subviews indexOfObjectIdenticalTo:unifiedCard];
+                  NSUInteger idxRow = [cv.subviews indexOfObjectIdenticalTo:row];
+                  if (idxCard != NSNotFound && idxRow != NSNotFound && idxRow < idxCard) {
+                      [cv insertSubview:row aboveSubview:unifiedCard];
                   }
               }
 
               // Shift any footer / version view strictly below "О приложении"
               for (UIView *sub in cv.subviews) {
-                  if (sub == row || sub == aboutCell || sub == aboutOutline || sub.hidden) continue;
+                  if (sub == row || sub == unifiedCard || sub == aboutCell || sub == aboutOutline || sub.hidden) continue;
                   if ([sub isKindOfClass:[UICollectionReusableView class]] && ![sub isKindOfClass:[UICollectionViewCell class]]) {
                       if (outlineCls != Nil && [sub isKindOfClass:outlineCls]) continue;
                       CGFloat sy = sub.frame.origin.y;
