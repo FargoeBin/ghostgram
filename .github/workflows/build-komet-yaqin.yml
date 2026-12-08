@@ -1075,32 +1075,57 @@ jobs:
 
           static Class gRLottieCGViewClass = Nil;
           static Class gRLottieViewClass = Nil;
-          static IMP gOrigRLottieCGSetHidden = NULL;
-          static IMP gOrigRLottieCGSetAlpha = NULL;
-          static IMP gOrigRLottieCGSetCompletion = NULL;
-          static IMP gOrigRLottieCGPrepareReuse = NULL;
-          static IMP gOrigRLottieSetHidden = NULL;
-          static IMP gOrigRLottieSetAlpha = NULL;
-          static IMP gOrigRLottiePrepareReuse = NULL;
+          static Class gYAQINLottieViewClass = Nil;
+          static Class gLottieAnimViewClass = Nil;
+          static Class gLottieAnimBaseClass = Nil;
 
-          static void Hook_RLottieCGSetHidden(id self, SEL _cmd, BOOL hidden) {
-              if (hidden && objc_getAssociatedObject(self, kKometPinnedAnimKey) != nil) hidden = NO;
-              if (gOrigRLottieCGSetHidden) {
-                  ((void (*)(id, SEL, BOOL))gOrigRLottieCGSetHidden)(self, _cmd, hidden);
-              } else if (gRLottieCGViewClass != Nil) {
-                  struct objc_super sup = { self, class_getSuperclass(gRLottieCGViewClass) };
-                  ((void (*)(struct objc_super *, SEL, BOOL))objc_msgSendSuper)(&sup, _cmd, hidden);
-              }
+          static IMP gOrigRLottieCGSetHidden = NULL, gOrigRLottieCGSetAlpha = NULL, gOrigRLottieCGSetCompletion = NULL, gOrigRLottieCGPrepareReuse = NULL;
+          static IMP gOrigRLottieSetHidden = NULL,   gOrigRLottieSetAlpha = NULL,   gOrigRLottiePrepareReuse = NULL;
+          static IMP gOrigYLottieSetHidden = NULL,   gOrigYLottieSetAlpha = NULL,   gOrigYLottieRemoveFromSuper = NULL, gOrigYLottieStopAnim = NULL;
+          static IMP gOrigLottieSetHidden = NULL,    gOrigLottieSetAlpha = NULL,    gOrigLottieRemoveFromSuper = NULL;
+          static IMP gOrigLottieBaseSetHidden = NULL,gOrigLottieBaseSetAlpha = NULL,gOrigLottieBaseRemoveFromSuper = NULL;
+
+          #define KOMET_PINNED_SET_HIDDEN(FN, ORIG, CLS) \
+          static void FN(id self, SEL _cmd, BOOL hidden) { \
+              if (hidden && objc_getAssociatedObject(self, kKometPinnedAnimKey) != nil) hidden = NO; \
+              if (ORIG) { ((void (*)(id, SEL, BOOL))ORIG)(self, _cmd, hidden); } \
+              else if (CLS != Nil) { struct objc_super sup = { self, class_getSuperclass(CLS) }; ((void (*)(struct objc_super *, SEL, BOOL))objc_msgSendSuper)(&sup, _cmd, hidden); } \
           }
 
-          static void Hook_RLottieCGSetAlpha(id self, SEL _cmd, CGFloat alpha) {
-              if (alpha < 0.5 && objc_getAssociatedObject(self, kKometPinnedAnimKey) != nil) alpha = 1.0;
-              if (gOrigRLottieCGSetAlpha) {
-                  ((void (*)(id, SEL, CGFloat))gOrigRLottieCGSetAlpha)(self, _cmd, alpha);
-              } else if (gRLottieCGViewClass != Nil) {
-                  struct objc_super sup = { self, class_getSuperclass(gRLottieCGViewClass) };
-                  ((void (*)(struct objc_super *, SEL, CGFloat))objc_msgSendSuper)(&sup, _cmd, alpha);
-              }
+          #define KOMET_PINNED_SET_ALPHA(FN, ORIG, CLS) \
+          static void FN(id self, SEL _cmd, CGFloat alpha) { \
+              if (alpha < 0.5 && objc_getAssociatedObject(self, kKometPinnedAnimKey) != nil) alpha = 1.0; \
+              if (ORIG) { ((void (*)(id, SEL, CGFloat))ORIG)(self, _cmd, alpha); } \
+              else if (CLS != Nil) { struct objc_super sup = { self, class_getSuperclass(CLS) }; ((void (*)(struct objc_super *, SEL, CGFloat))objc_msgSendSuper)(&sup, _cmd, alpha); } \
+          }
+
+          #define KOMET_PINNED_REMOVE_SUPER(FN, ORIG, CLS) \
+          static void FN(id self, SEL _cmd) { \
+              if (objc_getAssociatedObject(self, kKometPinnedAnimKey) != nil) return; \
+              if (ORIG) { ((void (*)(id, SEL))ORIG)(self, _cmd); } \
+              else if (CLS != Nil) { struct objc_super sup = { self, class_getSuperclass(CLS) }; ((void (*)(struct objc_super *, SEL))objc_msgSendSuper)(&sup, _cmd); } \
+          }
+
+          KOMET_PINNED_SET_HIDDEN(Hook_RLottieCGSetHidden, gOrigRLottieCGSetHidden, gRLottieCGViewClass)
+          KOMET_PINNED_SET_ALPHA(Hook_RLottieCGSetAlpha, gOrigRLottieCGSetAlpha, gRLottieCGViewClass)
+          KOMET_PINNED_SET_HIDDEN(Hook_RLottieSetHidden, gOrigRLottieSetHidden, gRLottieViewClass)
+          KOMET_PINNED_SET_ALPHA(Hook_RLottieSetAlpha, gOrigRLottieSetAlpha, gRLottieViewClass)
+
+          KOMET_PINNED_SET_HIDDEN(Hook_YLottieSetHidden, gOrigYLottieSetHidden, gYAQINLottieViewClass)
+          KOMET_PINNED_SET_ALPHA(Hook_YLottieSetAlpha, gOrigYLottieSetAlpha, gYAQINLottieViewClass)
+          KOMET_PINNED_REMOVE_SUPER(Hook_YLottieRemoveFromSuper, gOrigYLottieRemoveFromSuper, gYAQINLottieViewClass)
+
+          KOMET_PINNED_SET_HIDDEN(Hook_LottieSetHidden, gOrigLottieSetHidden, gLottieAnimViewClass)
+          KOMET_PINNED_SET_ALPHA(Hook_LottieSetAlpha, gOrigLottieSetAlpha, gLottieAnimViewClass)
+          KOMET_PINNED_REMOVE_SUPER(Hook_LottieRemoveFromSuper, gOrigLottieRemoveFromSuper, gLottieAnimViewClass)
+
+          KOMET_PINNED_SET_HIDDEN(Hook_LottieBaseSetHidden, gOrigLottieBaseSetHidden, gLottieAnimBaseClass)
+          KOMET_PINNED_SET_ALPHA(Hook_LottieBaseSetAlpha, gOrigLottieBaseSetAlpha, gLottieAnimBaseClass)
+          KOMET_PINNED_REMOVE_SUPER(Hook_LottieBaseRemoveFromSuper, gOrigLottieBaseRemoveFromSuper, gLottieAnimBaseClass)
+
+          static void Hook_YLottieStopAnim(id self, SEL _cmd) {
+              if (objc_getAssociatedObject(self, kKometPinnedAnimKey) != nil) return;
+              ((void (*)(id, SEL))gOrigYLottieStopAnim)(self, _cmd);
           }
 
           static void Hook_RLottieCGSetCompletion(id self, SEL _cmd, id block) {
@@ -1111,26 +1136,6 @@ jobs:
           static void Hook_RLottieCGPrepareReuse(id self, SEL _cmd) {
               if (objc_getAssociatedObject(self, kKometPinnedAnimKey) != nil) return;
               ((void (*)(id, SEL))gOrigRLottieCGPrepareReuse)(self, _cmd);
-          }
-
-          static void Hook_RLottieSetHidden(id self, SEL _cmd, BOOL hidden) {
-              if (hidden && objc_getAssociatedObject(self, kKometPinnedAnimKey) != nil) hidden = NO;
-              if (gOrigRLottieSetHidden) {
-                  ((void (*)(id, SEL, BOOL))gOrigRLottieSetHidden)(self, _cmd, hidden);
-              } else if (gRLottieViewClass != Nil) {
-                  struct objc_super sup = { self, class_getSuperclass(gRLottieViewClass) };
-                  ((void (*)(struct objc_super *, SEL, BOOL))objc_msgSendSuper)(&sup, _cmd, hidden);
-              }
-          }
-
-          static void Hook_RLottieSetAlpha(id self, SEL _cmd, CGFloat alpha) {
-              if (alpha < 0.5 && objc_getAssociatedObject(self, kKometPinnedAnimKey) != nil) alpha = 1.0;
-              if (gOrigRLottieSetAlpha) {
-                  ((void (*)(id, SEL, CGFloat))gOrigRLottieSetAlpha)(self, _cmd, alpha);
-              } else if (gRLottieViewClass != Nil) {
-                  struct objc_super sup = { self, class_getSuperclass(gRLottieViewClass) };
-                  ((void (*)(struct objc_super *, SEL, CGFloat))objc_msgSendSuper)(&sup, _cmd, alpha);
-              }
           }
 
           static void Hook_RLottiePrepareReuse(id self, SEL _cmd) {
@@ -1296,6 +1301,9 @@ jobs:
                   }
                   for (UIView *sub in animView.subviews) {
                       objc_setAssociatedObject(sub, kKometPinnedAnimKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                      for (UIView *sub2 in sub.subviews) {
+                          objc_setAssociatedObject(sub2, kKometPinnedAnimKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                      }
                       if ([sub respondsToSelector:@selector(setAnimationCompletion:)] && gOrigRLottieCGSetCompletion) {
                           ((void (*)(id, SEL, id))gOrigRLottieCGSetCompletion)(sub, @selector(setAnimationCompletion:), nil);
                       }
@@ -1318,6 +1326,9 @@ jobs:
                   if (i == replayIdx) {
                       ctrl.selected = NO;
                       ctrl.selected = YES;
+                      if ([animView respondsToSelector:@selector(startAnimating)]) {
+                          [animView performSelector:@selector(startAnimating)];
+                      }
                       if ([animView respondsToSelector:@selector(resetPlayerForReplay)]) {
                           [animView performSelector:@selector(resetPlayerForReplay)];
                       }
@@ -1615,8 +1626,12 @@ jobs:
               KometHookMethod("YAQINPNWClient", "sendCommand:withData:ack:", (IMP)Hook_SendCommandAck, &gOrigSendCmdAck);
 
               // 7. Native iOS 26/27 Liquid Glass TabBar + Badges + Permanent Lottie Icons
-              gRLottieCGViewClass = objc_getClass("_TtC12YAQINRLottie13RLottieCGView");
-              gRLottieViewClass   = objc_getClass("_TtC12YAQINRLottie11RLottieView");
+              gRLottieCGViewClass   = objc_getClass("_TtC12YAQINRLottie13RLottieCGView");
+              gRLottieViewClass     = objc_getClass("_TtC12YAQINRLottie11RLottieView");
+              gYAQINLottieViewClass = objc_getClass("_TtC16YAQINLottieUtils15YAQINLottieView");
+              gLottieAnimViewClass  = objc_getClass("_TtC6Lottie19LottieAnimationView");
+              gLottieAnimBaseClass  = objc_getClass("_TtC6Lottie23LottieAnimationViewBase");
+
               KometHookOrAddMethod("_TtC12YAQINRLottie13RLottieCGView", "setHidden:", "v@:B", (IMP)Hook_RLottieCGSetHidden, &gOrigRLottieCGSetHidden);
               KometHookOrAddMethod("_TtC12YAQINRLottie13RLottieCGView", "setAlpha:", "v@:d", (IMP)Hook_RLottieCGSetAlpha, &gOrigRLottieCGSetAlpha);
               KometHookMethod("_TtC12YAQINRLottie13RLottieCGView", "setAnimationCompletion:", (IMP)Hook_RLottieCGSetCompletion, &gOrigRLottieCGSetCompletion);
@@ -1624,6 +1639,19 @@ jobs:
               KometHookOrAddMethod("_TtC12YAQINRLottie11RLottieView", "setHidden:", "v@:B", (IMP)Hook_RLottieSetHidden, &gOrigRLottieSetHidden);
               KometHookOrAddMethod("_TtC12YAQINRLottie11RLottieView", "setAlpha:", "v@:d", (IMP)Hook_RLottieSetAlpha, &gOrigRLottieSetAlpha);
               KometHookMethod("_TtC12YAQINRLottie11RLottieView", "prepareForReuse", (IMP)Hook_RLottiePrepareReuse, &gOrigRLottiePrepareReuse);
+
+              KometHookOrAddMethod("_TtC16YAQINLottieUtils15YAQINLottieView", "setHidden:", "v@:B", (IMP)Hook_YLottieSetHidden, &gOrigYLottieSetHidden);
+              KometHookOrAddMethod("_TtC16YAQINLottieUtils15YAQINLottieView", "setAlpha:", "v@:d", (IMP)Hook_YLottieSetAlpha, &gOrigYLottieSetAlpha);
+              KometHookOrAddMethod("_TtC16YAQINLottieUtils15YAQINLottieView", "removeFromSuperview", "v@:", (IMP)Hook_YLottieRemoveFromSuper, &gOrigYLottieRemoveFromSuper);
+              KometHookMethod("_TtC16YAQINLottieUtils15YAQINLottieView", "stopAnimating", (IMP)Hook_YLottieStopAnim, &gOrigYLottieStopAnim);
+
+              KometHookOrAddMethod("_TtC6Lottie19LottieAnimationView", "setHidden:", "v@:B", (IMP)Hook_LottieSetHidden, &gOrigLottieSetHidden);
+              KometHookOrAddMethod("_TtC6Lottie19LottieAnimationView", "setAlpha:", "v@:d", (IMP)Hook_LottieSetAlpha, &gOrigLottieSetAlpha);
+              KometHookOrAddMethod("_TtC6Lottie19LottieAnimationView", "removeFromSuperview", "v@:", (IMP)Hook_LottieRemoveFromSuper, &gOrigLottieRemoveFromSuper);
+
+              KometHookOrAddMethod("_TtC6Lottie23LottieAnimationViewBase", "setHidden:", "v@:B", (IMP)Hook_LottieBaseSetHidden, &gOrigLottieBaseSetHidden);
+              KometHookOrAddMethod("_TtC6Lottie23LottieAnimationViewBase", "setAlpha:", "v@:d", (IMP)Hook_LottieBaseSetAlpha, &gOrigLottieBaseSetAlpha);
+              KometHookOrAddMethod("_TtC6Lottie23LottieAnimationViewBase", "removeFromSuperview", "v@:", (IMP)Hook_LottieBaseRemoveFromSuper, &gOrigLottieBaseRemoveFromSuper);
 
               KometHookMethod("UITabBarItem", "setBadgeValue:", (IMP)Hook_TabBarItemSetBadgeValue, &gOrigSetBadgeValue);
               KometHookMethod("YAQINUnreadBadgeController", "setBadgeValue:forChat:", (IMP)Hook_BadgeSetForChat, &gOrigBadgeSetForChat);
@@ -1702,7 +1730,8 @@ jobs:
           gh release create "$TAG" out/Max_Yaqin_1.3.0_Komet_LiquidGlass.ipa out/KometYaqinMod.dylib \
             --repo "${GITHUB_REPOSITORY}" \
             --title "Max Yaqin 1.3.0 + Komet Mod + Native Liquid Glass (v${GITHUB_RUN_NUMBER})" \
-            --notes "KometYaqinMod v11 (v3 stable baseline + Fixed Disappearing Lottie TabBar Icons + Chats Badge Fix):
-          - Fixed Lottie tab icons disappearing after animation finishes (hooks RLottieCGView/RLottieView setHidden:, setAlpha:, setAnimationCompletion:, prepareForReuse for pinned tab bar animationViews so they stay visible on their final static frame)
+            --notes "KometYaqinMod v12 (v3 stable baseline + Fixed YAQINLottieView / LottieAnimationView Disappearing Icons):
+          - Hooked _TtC16YAQINLottieUtils15YAQINLottieView, _TtC6Lottie19LottieAnimationView, and _TtC6Lottie23LottieAnimationViewBase (setHidden:, setAlpha:, removeFromSuperview, stopAnimating) so pinned tab bar animations NEVER disappear after playback
+          - Added startAnimating trigger for all tabs including Chats
           - Active tab tinted with UITabBar.tintColor, inactive tabs with unselectedItemTintColor
           - No tab switch vibration, Chats unread badge fix, all v3 Komet features & notifications intact"
