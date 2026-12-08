@@ -926,8 +926,13 @@ jobs:
           }
 
           // ============================================================================
-          // 8. Native iOS 26/27 Liquid Glass TabBar — IMMEDIATE ON LAUNCH
+          // 8. Native iOS 26/27 Liquid Glass TabBar — Badges + Icon Animations
           // ============================================================================
+
+          static const void *kKometTabBarStyledKey = &kKometTabBarStyledKey;
+          static __unsafe_unretained UITabBarController *gActiveTabBarController = nil;
+          static NSUInteger gLastChatsUnreadCount = 0;
+          static NSUInteger gLastAnimatedTabIndex = NSNotFound;
 
           static void KometHideCustomTabBarsInView(UIView *root) {
               if (root == nil) return;
@@ -936,9 +941,9 @@ jobs:
                   if (cls != nil && ([cls rangeOfString:@"YAQINTabBar"].location != NSNotFound ||
                                      [cls rangeOfString:@"YAQINUIKit6TabBar"].location != NSNotFound ||
                                      [cls rangeOfString:@"TabBarControl"].location != NSNotFound)) {
-                      sub.hidden = YES;
-                      sub.alpha = 0.0;
-                      sub.userInteractionEnabled = NO;
+                      if (!sub.hidden) sub.hidden = YES;
+                      if (sub.alpha != 0.0) sub.alpha = 0.0;
+                      if (sub.userInteractionEnabled) sub.userInteractionEnabled = NO;
                   }
               }
           }
@@ -961,8 +966,198 @@ jobs:
               return [UIImage systemImageNamed:sym];
           }
 
+          static UITabBarItem *KometFindChatsTabItem(UITabBarController *tbc) {
+              if (![tbc isKindOfClass:[UITabBarController class]]) return nil;
+              NSArray<UIViewController *> *vcs = tbc.viewControllers;
+              if (vcs.count == 0) return nil;
+              for (UIViewController *vc in vcs) {
+                  NSString *t = [(vc.tabBarItem.title ?: vc.title ?: @"") lowercaseString];
+                  if ([t rangeOfString:@"\u0447\u0430\u0442"].location != NSNotFound || [t rangeOfString:@"chat"].location != NSNotFound) {
+                      return vc.tabBarItem;
+                  }
+              }
+              // Fallback: in Yaqin/MAX, Chats is usually index 2 (Contacts, Calls, Chats, Settings) or index 0
+              NSUInteger fallbackIdx = (vcs.count >= 4) ? 2 : 0;
+              return vcs[fallbackIdx].tabBarItem;
+          }
+
+          static IMP gOrigSetBadgeValue = NULL;
+
+          static void KometSyncChatsBadgeCount(NSUInteger total) {
+              gLastChatsUnreadCount = total;
+              dispatch_async(dispatch_get_main_queue(), ^{
+                  UITabBarController *tbc = gActiveTabBarController;
+                  if (tbc == nil) return;
+                  UITabBarItem *chatsItem = KometFindChatsTabItem(tbc);
+                  if (chatsItem == nil) return;
+                  NSString *val = nil;
+                  if (total > 0) {
+                      val = (total > 999) ? @"999+" : [NSString stringWithFormat:@"%lu", (unsigned long)total];
+                  }
+                  if (gOrigSetBadgeValue) {
+                      ((void (*)(id, SEL, id))gOrigSetBadgeValue)(chatsItem, @selector(setBadgeValue:), val);
+                  } else {
+                      chatsItem.badgeValue = val;
+                  }
+                  if (val != nil) {
+                      chatsItem.badgeColor = [UIColor systemRedColor];
+                  }
+              });
+          }
+
+          static void Hook_TabBarItemSetBadgeValue(UITabBarItem *self, SEL _cmd, NSString *badgeValue) {
+              NSString *clean = badgeValue;
+              if (clean != nil) {
+                  NSString *trimmed = [clean stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+                  if (trimmed.length == 0 || [trimmed isEqualToString:@"0"]) {
+                      clean = nil;
+                  }
+              }
+              ((void (*)(id, SEL, id))gOrigSetBadgeValue)(self, _cmd, clean);
+              if (clean != nil) {
+                  self.badgeColor = [UIColor systemRedColor];
+              }
+          }
+
+          static IMP gOrigBadgeSetForChat = NULL;
+          static IMP gOrigBadgeSetForChats = NULL;
+          static IMP gOrigBadgeReset = NULL;
+
+          static void KometQueryUnreadController(id ctrl) {
+              if (ctrl == nil) return;
+              if ([ctrl respondsToSelector:@selector(badgeValueExceptForChatWithPk:)]) {
+                  NSUInteger total = ((NSUInteger (*)(id, SEL, id))objc_msgSend)(ctrl, @selector(badgeValueExceptForChatWithPk:), nil);
+                  KometSyncChatsBadgeCount(total);
+              }
+          }
+
+          static void Hook_BadgeSetForChat(id self, SEL _cmd, NSInteger val, id chat) {
+              ((void (*)(id, SEL, NSInteger, id))gOrigBadgeSetForChat)(self, _cmd, val, chat);
+              KometQueryUnreadController(self);
+          }
+
+          static void Hook_BadgeSetForChats(id self, SEL _cmd, id chats) {
+              ((void (*)(id, SEL, id))gOrigBadgeSetForChats)(self, _cmd, chats);
+              KometQueryUnreadController(self);
+          }
+
+          static void Hook_BadgeReset(id self, SEL _cmd) {
+              ((void (*)(id, SEL))gOrigBadgeReset)(self, _cmd);
+              KometSyncChatsBadgeCount(0);
+          }
+
+          // Collect icon-sized UIImageViews inside UITabBar (works on iOS 15-27 including Liquid Glass platter)
+          static void KometCollectTabIconImageViews(UIView *root, UITabBar *tb, NSMutableArray<UIImageView *> *out, int depth) {
+              if (root == nil || depth > 7) return;
+              if ([root isKindOfClass:[UIImageView class]]) {
+                  UIImageView *iv = (UIImageView *)root;
+                  if (!iv.hidden && iv.alpha > 0.05 && iv.image != nil) {
+                      CGSize sz = iv.bounds.size;
+                      if (sz.width >= 14.0 && sz.width <= 46.0 && sz.height >= 14.0 && sz.height <= 46.0) {
+                          [out addObject:iv];
+                      }
+                  }
+              }
+              for (UIView *sub in root.subviews) {
+                  KometCollectTabIconImageViews(sub, tb, out, depth + 1);
+              }
+          }
+
+          static void KometAnimateLiquidGlassTabIcon(UITabBarController *tbc, NSUInteger idx) {
+              if (![tbc isKindOfClass:[UITabBarController class]]) return;
+              if (!KometBool(kKometLiquidTabBar, YES)) return;
+              NSArray<UIViewController *> *vcs = tbc.viewControllers;
+              if (vcs.count == 0 || idx >= vcs.count) return;
+              UITabBar *tb = tbc.tabBar;
+              if (tb == nil || tb.hidden || tb.bounds.size.width < 40.0) return;
+
+              UIViewController *vc = vcs[idx];
+              NSString *title = [(vc.tabBarItem.title ?: vc.title ?: @"") lowercaseString];
+
+              NSMutableArray<UIImageView *> *icons = [NSMutableArray array];
+              KometCollectTabIconImageViews(tb, tb, icons, 0);
+              if (icons.count == 0) return;
+
+              CGFloat tabW = tb.bounds.size.width / (CGFloat)vcs.count;
+              CGFloat targetX = ((CGFloat)idx + 0.5) * tabW;
+
+              UIImageView *bestIcon = nil;
+              CGFloat bestDist = 1e9;
+              for (UIImageView *iv in icons) {
+                  CGRect r = [iv convertRect:iv.bounds toView:tb];
+                  CGFloat dist = fabs(CGRectGetMidX(r) - targetX);
+                  if (dist < bestDist) {
+                      bestDist = dist;
+                      bestIcon = iv;
+                  }
+              }
+              if (bestIcon == nil || bestDist > tabW * 0.75) return;
+
+              CALayer *layer = bestIcon.layer;
+              [layer removeAnimationForKey:@"komet_tab_scale"];
+              [layer removeAnimationForKey:@"komet_tab_rot"];
+              [layer removeAnimationForKey:@"komet_tab_hop"];
+
+              // Subtle haptic feedback matching original Yaqin tab bar
+              UIImpactFeedbackGenerator *haptic = [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] autorelease];
+              [haptic impactOccurred];
+
+              if ([title rangeOfString:@"\u043d\u0430\u0441\u0442\u0440"].location != NSNotFound ||
+                  [title rangeOfString:@"\u043f\u0440\u043e\u0444"].location != NSNotFound ||
+                  [title rangeOfString:@"setting"].location != NSNotFound) {
+                  // Settings: smooth gear spin + spring pop
+                  CAKeyframeAnimation *spin = [CAKeyframeAnimation animationWithKeyPath:@"transform.rotation.z"];
+                  spin.values = @[@(0.0), @(M_PI * 0.58), @(M_PI * 0.48), @(M_PI * 0.5)];
+                  spin.duration = 0.45;
+                  spin.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+                  [layer addAnimation:spin forKey:@"komet_tab_rot"];
+
+                  CAKeyframeAnimation *pop = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale"];
+                  pop.values = @[@(1.0), @(0.82), @(1.16), @(0.97), @(1.0)];
+                  pop.duration = 0.42;
+                  [layer addAnimation:pop forKey:@"komet_tab_scale"];
+              } else if ([title rangeOfString:@"\u0437\u0432\u043e\u043d"].location != NSNotFound ||
+                         [title rangeOfString:@"call"].location != NSNotFound) {
+                  // Calls: phone ring wiggle + pop
+                  CAKeyframeAnimation *ring = [CAKeyframeAnimation animationWithKeyPath:@"transform.rotation.z"];
+                  ring.values = @[@(0.0), @(-0.24), @(0.24), @(-0.18), @(0.14), @(-0.06), @(0.0)];
+                  ring.duration = 0.48;
+                  [layer addAnimation:ring forKey:@"komet_tab_rot"];
+
+                  CAKeyframeAnimation *pop = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale"];
+                  pop.values = @[@(1.0), @(0.84), @(1.18), @(0.96), @(1.0)];
+                  pop.duration = 0.42;
+                  [layer addAnimation:pop forKey:@"komet_tab_scale"];
+              } else if ([title rangeOfString:@"\u0447\u0430\u0442"].location != NSNotFound ||
+                         [title rangeOfString:@"chat"].location != NSNotFound) {
+                  // Chats: playful bubble pop + double bounce + subtle tilt
+                  CAKeyframeAnimation *pop = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale"];
+                  pop.values = @[@(1.0), @(0.76), @(1.22), @(0.93), @(1.06), @(1.0)];
+                  pop.duration = 0.46;
+                  pop.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+                  [layer addAnimation:pop forKey:@"komet_tab_scale"];
+
+                  CAKeyframeAnimation *tilt = [CAKeyframeAnimation animationWithKeyPath:@"transform.rotation.z"];
+                  tilt.values = @[@(0.0), @(-0.10), @(0.08), @(-0.03), @(0.0)];
+                  tilt.duration = 0.44;
+                  [layer addAnimation:tilt forKey:@"komet_tab_rot"];
+              } else {
+                  // Contacts & other tabs: friendly hop + spring scale
+                  CAKeyframeAnimation *pop = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale"];
+                  pop.values = @[@(1.0), @(0.80), @(1.18), @(0.96), @(1.0)];
+                  pop.duration = 0.42;
+                  [layer addAnimation:pop forKey:@"komet_tab_scale"];
+
+                  CAKeyframeAnimation *hop = [CAKeyframeAnimation animationWithKeyPath:@"transform.translation.y"];
+                  hop.values = @[@(0.0), @(-4.0), @(1.0), @(0.0)];
+                  hop.duration = 0.38;
+                  [layer addAnimation:hop forKey:@"komet_tab_hop"];
+              }
+          }
+
           static void KometApplyNativeLiquidGlassTabBar(UITabBarController *tbc) {
               if (![tbc isKindOfClass:[UITabBarController class]]) return;
+              gActiveTabBarController = tbc;
               if (!KometBool(kKometLiquidTabBar, YES)) return;
 
               NSNumber *desiredHiddenObj = objc_getAssociatedObject(tbc, kKometDesiredHiddenKey);
@@ -972,23 +1167,29 @@ jobs:
 
               UITabBar *tb = tbc.tabBar;
               if (tb != nil) {
-                  tb.hidden = desiredHidden;
-                  tb.alpha = desiredHidden ? 0.0 : 1.0;
-                  tb.userInteractionEnabled = !desiredHidden;
-                  tb.backgroundImage = nil;
-                  tb.shadowImage = nil;
-                  tb.backgroundColor = [UIColor clearColor];
-                  tb.barTintColor = nil;
-                  tb.translucent = YES;
-                  if ([tb respondsToSelector:@selector(setStandardAppearance:)]) {
-                      UITabBarAppearance *app = [[[UITabBarAppearance alloc] init] autorelease];
-                      [app configureWithDefaultBackground];
-                      tb.standardAppearance = app;
-                      if ([tb respondsToSelector:@selector(setScrollEdgeAppearance:)]) {
-                          tb.scrollEdgeAppearance = nil;
+                  if (tb.hidden != desiredHidden) tb.hidden = desiredHidden;
+                  CGFloat targetAlpha = desiredHidden ? 0.0 : 1.0;
+                  if (tb.alpha != targetAlpha) tb.alpha = targetAlpha;
+                  if (tb.userInteractionEnabled != !desiredHidden) tb.userInteractionEnabled = !desiredHidden;
+
+                  // Configure UITabBarAppearance ONLY ONCE so iOS 26/27 Liquid Glass never resets badge views!
+                  if (objc_getAssociatedObject(tb, kKometTabBarStyledKey) == nil) {
+                      objc_setAssociatedObject(tb, kKometTabBarStyledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                      tb.backgroundImage = nil;
+                      tb.shadowImage = nil;
+                      tb.backgroundColor = [UIColor clearColor];
+                      tb.barTintColor = nil;
+                      tb.translucent = YES;
+                      if ([tb respondsToSelector:@selector(setStandardAppearance:)]) {
+                          UITabBarAppearance *app = [[[UITabBarAppearance alloc] init] autorelease];
+                          [app configureWithDefaultBackground];
+                          tb.standardAppearance = app;
+                          if ([tb respondsToSelector:@selector(setScrollEdgeAppearance:)]) {
+                              tb.scrollEdgeAppearance = nil;
+                          }
                       }
                   }
-                  if (!desiredHidden) {
+                  if (!desiredHidden && tbc.view.subviews.lastObject != tb) {
                       [tbc.view bringSubviewToFront:tb];
                   }
               }
@@ -1006,6 +1207,18 @@ jobs:
                       }
                   }
               }
+              if (gLastChatsUnreadCount > 0) {
+                  UITabBarItem *chatsItem = KometFindChatsTabItem(tbc);
+                  if (chatsItem != nil && chatsItem.badgeValue.length == 0) {
+                      NSString *val = (gLastChatsUnreadCount > 999) ? @"999+" : [NSString stringWithFormat:@"%lu", (unsigned long)gLastChatsUnreadCount];
+                      if (gOrigSetBadgeValue) {
+                          ((void (*)(id, SEL, id))gOrigSetBadgeValue)(chatsItem, @selector(setBadgeValue:), val);
+                      } else {
+                          chatsItem.badgeValue = val;
+                      }
+                      chatsItem.badgeColor = [UIColor systemRedColor];
+                  }
+              }
           }
 
           static IMP gOrigSetCustomHidden_Y = NULL, gOrigSetCustomHidden_B = NULL;
@@ -1014,15 +1227,16 @@ jobs:
           static IMP gOrigLayout_Y = NULL,          gOrigLayout_B = NULL;
           static IMP gOrigSetVCs_Y = NULL,          gOrigSetVCs_B = NULL;
           static IMP gOrigSetSelIdx_Y = NULL,       gOrigSetSelIdx_B = NULL;
+          static IMP gOrigSetSelVC_Y = NULL,        gOrigSetSelVC_B = NULL;
           static IMP gOrigCustomBarLayout_Y = NULL, gOrigCustomBarLayout_B = NULL;
 
           static void Hook_CustomBarLayout_Y(id self, SEL _cmd) {
               ((void (*)(id, SEL))gOrigCustomBarLayout_Y)(self, _cmd);
               if (KometBool(kKometLiquidTabBar, YES)) {
                   UIView *v = (UIView *)self;
-                  v.hidden = YES;
-                  v.alpha = 0.0;
-                  v.userInteractionEnabled = NO;
+                  if (!v.hidden) v.hidden = YES;
+                  if (v.alpha != 0.0) v.alpha = 0.0;
+                  if (v.userInteractionEnabled) v.userInteractionEnabled = NO;
               }
           }
 
@@ -1030,9 +1244,9 @@ jobs:
               ((void (*)(id, SEL))gOrigCustomBarLayout_B)(self, _cmd);
               if (KometBool(kKometLiquidTabBar, YES)) {
                   UIView *v = (UIView *)self;
-                  v.hidden = YES;
-                  v.alpha = 0.0;
-                  v.userInteractionEnabled = NO;
+                  if (!v.hidden) v.hidden = YES;
+                  if (v.alpha != 0.0) v.alpha = 0.0;
+                  if (v.userInteractionEnabled) v.userInteractionEnabled = NO;
               }
           }
 
@@ -1090,11 +1304,49 @@ jobs:
           }
           static void Hook_SetSelIdx_Y(id self, SEL _cmd, NSUInteger idx) {
               ((void (*)(id, SEL, NSUInteger))gOrigSetSelIdx_Y)(self, _cmd, idx);
-              KometApplyNativeLiquidGlassTabBar((UITabBarController *)self);
+              UITabBarController *tbc = (UITabBarController *)self;
+              KometApplyNativeLiquidGlassTabBar(tbc);
+              if (idx != gLastAnimatedTabIndex) {
+                  gLastAnimatedTabIndex = idx;
+                  dispatch_async(dispatch_get_main_queue(), ^{
+                      KometAnimateLiquidGlassTabIcon(tbc, idx);
+                  });
+              }
           }
           static void Hook_SetSelIdx_B(id self, SEL _cmd, NSUInteger idx) {
               ((void (*)(id, SEL, NSUInteger))gOrigSetSelIdx_B)(self, _cmd, idx);
-              KometApplyNativeLiquidGlassTabBar((UITabBarController *)self);
+              UITabBarController *tbc = (UITabBarController *)self;
+              KometApplyNativeLiquidGlassTabBar(tbc);
+              if (idx != gLastAnimatedTabIndex) {
+                  gLastAnimatedTabIndex = idx;
+                  dispatch_async(dispatch_get_main_queue(), ^{
+                      KometAnimateLiquidGlassTabIcon(tbc, idx);
+                  });
+              }
+          }
+          static void Hook_SetSelVC_Y(id self, SEL _cmd, UIViewController *vc) {
+              ((void (*)(id, SEL, id))gOrigSetSelVC_Y)(self, _cmd, vc);
+              UITabBarController *tbc = (UITabBarController *)self;
+              KometApplyNativeLiquidGlassTabBar(tbc);
+              NSUInteger idx = tbc.selectedIndex;
+              if (idx != NSNotFound && idx != gLastAnimatedTabIndex) {
+                  gLastAnimatedTabIndex = idx;
+                  dispatch_async(dispatch_get_main_queue(), ^{
+                      KometAnimateLiquidGlassTabIcon(tbc, idx);
+                  });
+              }
+          }
+          static void Hook_SetSelVC_B(id self, SEL _cmd, UIViewController *vc) {
+              ((void (*)(id, SEL, id))gOrigSetSelVC_B)(self, _cmd, vc);
+              UITabBarController *tbc = (UITabBarController *)self;
+              KometApplyNativeLiquidGlassTabBar(tbc);
+              NSUInteger idx = tbc.selectedIndex;
+              if (idx != NSNotFound && idx != gLastAnimatedTabIndex) {
+                  gLastAnimatedTabIndex = idx;
+                  dispatch_async(dispatch_get_main_queue(), ^{
+                      KometAnimateLiquidGlassTabIcon(tbc, idx);
+                  });
+              }
           }
 
           static void KometHookMethod(const char *clsName, const char *selName, IMP newImp, IMP *origOut) {
@@ -1178,7 +1430,12 @@ jobs:
               KometHookMethod("YAQINPNWClient", "sendCommand:withData:retry:ack:", (IMP)Hook_SendCommandRetry, &gOrigSendCmdRetry);
               KometHookMethod("YAQINPNWClient", "sendCommand:withData:ack:", (IMP)Hook_SendCommandAck, &gOrigSendCmdAck);
 
-              // 7. Native iOS 26/27 Liquid Glass TabBar (Immediate on Launch)
+              // 7. Native iOS 26/27 Liquid Glass TabBar + Badges + Icon Animations
+              KometHookMethod("UITabBarItem", "setBadgeValue:", (IMP)Hook_TabBarItemSetBadgeValue, &gOrigSetBadgeValue);
+              KometHookMethod("YAQINUnreadBadgeController", "setBadgeValue:forChat:", (IMP)Hook_BadgeSetForChat, &gOrigBadgeSetForChat);
+              KometHookMethod("YAQINUnreadBadgeController", "setBadgeValuesForChats:", (IMP)Hook_BadgeSetForChats, &gOrigBadgeSetForChats);
+              KometHookMethod("YAQINUnreadBadgeController", "resetBadgeValueAndRemoveNotifications", (IMP)Hook_BadgeReset, &gOrigBadgeReset);
+
               KometHookMethod("_TtC10YAQINUIKit11YAQINTabBar", "layoutSubviews", (IMP)Hook_CustomBarLayout_Y, &gOrigCustomBarLayout_Y);
               KometHookMethod("_TtC10YAQINUIKit6TabBar", "layoutSubviews", (IMP)Hook_CustomBarLayout_B, &gOrigCustomBarLayout_B);
 
@@ -1188,6 +1445,7 @@ jobs:
               KometHookMethod("_TtC10YAQINUIKit21YAQINTabBarController", "viewWillLayoutSubviews", (IMP)Hook_Layout_Y, &gOrigLayout_Y);
               KometHookMethod("_TtC10YAQINUIKit21YAQINTabBarController", "setViewControllers:", (IMP)Hook_SetVCs_Y, &gOrigSetVCs_Y);
               KometHookMethod("_TtC10YAQINUIKit21YAQINTabBarController", "setSelectedIndex:", (IMP)Hook_SetSelIdx_Y, &gOrigSetSelIdx_Y);
+              KometHookMethod("_TtC10YAQINUIKit21YAQINTabBarController", "setSelectedViewController:", (IMP)Hook_SetSelVC_Y, &gOrigSetSelVC_Y);
 
               KometHookMethod("_TtC10YAQINUIKit16TabBarController", "setCustomTabBarHidden:", (IMP)Hook_SetCustomHidden_B, &gOrigSetCustomHidden_B);
               KometHookMethod("_TtC10YAQINUIKit16TabBarController", "viewDidLoad", (IMP)Hook_ViewDidLoad_B, &gOrigViewDidLoad_B);
@@ -1195,6 +1453,7 @@ jobs:
               KometHookMethod("_TtC10YAQINUIKit16TabBarController", "viewDidLayoutSubviews", (IMP)Hook_Layout_B, &gOrigLayout_B);
               KometHookMethod("_TtC10YAQINUIKit16TabBarController", "setViewControllers:", (IMP)Hook_SetVCs_B, &gOrigSetVCs_B);
               KometHookMethod("_TtC10YAQINUIKit16TabBarController", "setSelectedIndex:", (IMP)Hook_SetSelIdx_B, &gOrigSetSelIdx_B);
+              KometHookMethod("_TtC10YAQINUIKit16TabBarController", "setSelectedViewController:", (IMP)Hook_SetSelVC_B, &gOrigSetSelVC_B);
 
               [pool drain];
           }
@@ -1249,10 +1508,7 @@ jobs:
           gh release create "$TAG" out/Max_Yaqin_1.3.0_Komet_LiquidGlass.ipa out/KometYaqinMod.dylib \
             --repo "${GITHUB_REPOSITORY}" \
             --title "Max Yaqin 1.3.0 + Komet Mod + Native Liquid Glass (v${GITHUB_RUN_NUMBER})" \
-            --notes "KometYaqinMod v3 (Binary-Verified):
-          - Native Liquid Glass TabBar immediately on launch (hides YAQINTabBar/TabBar in layoutSubviews & enforces UITabBar visibility on every layout pass)
-          - Dedicated Komet Mod button directly inside SettingsHeaderView + Settings NavigationBar
-          - Deleted messages now persist in YapDatabase across chat re-entry & restarts, render semi-transparent (alpha 0.52) with trash icon right of timestamp via TextFrameView/NSLayoutManager hook
-          - Edit history via YAQINMessage.messageText (verified used 21x in Yaqin)
-          - Full HH:mm:ss timestamp, Ghost Mode (PING interactive=false + Hide Typing), Anti-Read, Ghost Stories
-          - Notifications untouched"
+            --notes "KometYaqinMod v7 (v3 stable baseline + TabBar Badge Fix & Tab Icon Animations):
+          - Fixed unread counter badge on Chats tab in native Liquid Glass TabBar (hooks YAQINUnreadBadgeController + UITabBarItem.setBadgeValue:, configures UITabBarAppearance once so iOS 26/27 never resets badges)
+          - Added smooth 120Hz tab-specific icon animations (Chats bubble bounce, Calls ring wiggle, Settings gear spin, Contacts hop + light haptic) right inside native Liquid Glass TabBar
+          - All v3 features intact (persistent deleted messages with alpha + trash icon, edit history, Komet settings menu, Ghost Mode, Anti-Read, Ghost Stories, notifications untouched)"
