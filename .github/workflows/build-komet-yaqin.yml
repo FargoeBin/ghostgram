@@ -563,6 +563,33 @@ jobs:
               return [UIColor secondarySystemGroupedBackgroundColor];
           }
 
+          static UIView *KometFindOutlineInnerView(UIView *decoView) {
+              if (decoView == nil) return nil;
+              for (UIView *sub in decoView.subviews) {
+                  UIColor *bg = sub.backgroundColor;
+                  if (bg != nil && ![bg isEqual:[UIColor clearColor]] && CGColorGetAlpha(bg.CGColor) > 0.05) {
+                      return sub;
+                  }
+              }
+              return decoView;
+          }
+
+          static UIImageView *KometFindTrailingChevronInView(UIView *view, UIView *cell, int depth) {
+              if (view == nil || depth > 6) return nil;
+              if ([view isKindOfClass:[UIImageView class]]) {
+                  UIImageView *iv = (UIImageView *)view;
+                  CGRect r = [iv convertRect:iv.bounds toView:cell];
+                  if (r.origin.x > cell.bounds.size.width * 0.7 && r.size.width >= 6.0 && r.size.width <= 26.0) {
+                      return iv;
+                  }
+              }
+              for (UIView *sub in view.subviews) {
+                  UIImageView *found = KometFindTrailingChevronInView(sub, cell, depth + 1);
+                  if (found != nil) return found;
+              }
+              return nil;
+          }
+
           static void KometLayoutNativeSettingsRowInCV(UICollectionView *cv) {
               if (cv == nil || cv.window == nil) return;
 
@@ -586,105 +613,209 @@ jobs:
               UICollectionViewLayoutAttributes *attrs = [cv layoutAttributesForItemAtIndexPath:aboutIP];
               if (attrs == nil || attrs.frame.size.width < 100.0) return;
 
-              CGFloat origY = attrs.frame.origin.y;
-              CGFloat rowX = attrs.frame.origin.x;
-              CGFloat rowW = attrs.frame.size.width;
+              Class outlineCls = objc_getClass("_TtC12YAQINFormKit21OutlineDecorationView");
+              Class formCellCls = objc_getClass("_TtC12YAQINFormKit15GenericFormCell");
+
+              CGFloat origCellY = attrs.frame.origin.y;
               CGFloat rowH = attrs.frame.size.height;
               if (rowH < 44.0) rowH = 52.0;
-              if (rowH > 68.0) rowH = 52.0;
-              CGFloat gap = 12.0;
-              CGFloat shiftDelta = rowH + gap;
-              CGFloat targetAboutY = origY + shiftDelta;
+              if (rowH > 64.0) rowH = 52.0;
 
-              // Pick any visible standard Settings row cell to mirror exact native styling
-              UICollectionViewCell *styleCell = [cv cellForItemAtIndexPath:aboutIP];
-              if (styleCell == nil) {
-                  for (UICollectionViewCell *c in cv.visibleCells) {
-                      if (c.frame.size.height >= 44.0 && c.frame.size.height <= 68.0 && c.frame.size.width >= 200.0) {
-                          styleCell = c;
-                          break;
+              // Find OutlineDecorationViews in cv.subviews to get exact card frame, color, cornerRadius, border & section gap
+              UIView *aboutOutline = nil;
+              UIView *anyOutline = nil;
+              CGFloat bestPrevMaxY = -1.0;
+
+              for (UIView *sub in cv.subviews) {
+                  if (outlineCls != Nil && [sub isKindOfClass:outlineCls]) {
+                      anyOutline = sub;
+                      NSNumber *sOrig = objc_getAssociatedObject(sub, kKometOrigYKey);
+                      NSNumber *sShift = objc_getAssociatedObject(sub, kKometShiftedYKey);
+                      CGFloat oY = sub.frame.origin.y;
+                      if (sOrig != nil && sShift != nil && fabs(oY - [sShift doubleValue]) < 2.0) {
+                          oY = [sOrig doubleValue];
+                      }
+                      CGFloat oMaxY = oY + sub.frame.size.height;
+                      if (origCellY >= oY - 6.0 && origCellY < oMaxY + 6.0) {
+                          aboutOutline = sub;
+                      } else if (oMaxY <= origCellY + 4.0 && oMaxY > bestPrevMaxY) {
+                          bestPrevMaxY = oMaxY;
                       }
                   }
               }
 
-              // Create or update our native Komet Mod row right at origY (immediately before "О приложении")
+              // Determine exact card horizontal frame (matching OutlineDecorationView's inner outlineView)
+              CGFloat cardX = attrs.frame.origin.x;
+              CGFloat cardW = attrs.frame.size.width;
+              CGFloat cardOrigY = origCellY;
+              CGFloat cardH = rowH;
+              CGFloat sectionGap = 8.0;
+
+              UIView *refOutline = aboutOutline ?: anyOutline;
+              UIView *refInner = KometFindOutlineInnerView(refOutline);
+              if (refOutline != nil && refInner != nil) {
+                  CGRect innerInCV = [refInner convertRect:refInner.bounds toView:cv];
+                  if (innerInCV.size.width > 120.0) {
+                      cardX = innerInCV.origin.x;
+                      cardW = innerInCV.size.width;
+                  }
+              }
+              if (aboutOutline != nil) {
+                  NSNumber *sOrig = objc_getAssociatedObject(aboutOutline, kKometOrigYKey);
+                  NSNumber *sShift = objc_getAssociatedObject(aboutOutline, kKometShiftedYKey);
+                  CGFloat oY = aboutOutline.frame.origin.y;
+                  if (sOrig != nil && sShift != nil && fabs(oY - [sShift doubleValue]) < 2.0) {
+                      oY = [sOrig doubleValue];
+                  } else {
+                      objc_setAssociatedObject(aboutOutline, kKometOrigYKey, @(oY), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                  }
+                  cardOrigY = oY;
+                  if (aboutOutline.frame.size.height >= 44.0 && aboutOutline.frame.size.height <= 68.0) {
+                      cardH = aboutOutline.frame.size.height;
+                  }
+                  if (bestPrevMaxY > 0.0) {
+                      CGFloat measuredGap = cardOrigY - bestPrevMaxY;
+                      if (measuredGap >= 4.0 && measuredGap <= 16.0) {
+                          sectionGap = measuredGap;
+                      }
+                  }
+              }
+
+              CGFloat shiftDelta = cardH + sectionGap;
+
+              // Find a visible GenericFormCell ("Безопасность" etc.) to mirror exact font, colors, icon & chevron
+              UICollectionViewCell *styleCell = nil;
+              for (UICollectionViewCell *c in cv.visibleCells) {
+                  if (formCellCls != Nil && [c isKindOfClass:formCellCls]) {
+                      if (c.frame.size.height >= 44.0 && c.frame.size.height <= 68.0) {
+                          styleCell = c;
+                          if (KometFindLeadingIconInView(c.contentView, c, 0) != nil) break;
+                      }
+                  }
+              }
+              if (styleCell == nil) {
+                  styleCell = [cv cellForItemAtIndexPath:aboutIP];
+              }
+
+              // Create or update our native Komet Mod row right at cardOrigY (directly above "О приложении")
               KometSettingsRowView *row = (KometSettingsRowView *)[cv viewWithTag:kKometSettingsRowTag];
               if (row == nil || ![row isKindOfClass:[KometSettingsRowView class]]) {
                   row = [[[KometSettingsRowView alloc] initWithFrame:CGRectZero] autorelease];
                   [cv addSubview:row];
               }
 
-              if (styleCell != nil) {
-                  CGFloat cr = 14.0;
-                  UIColor *cardBg = KometFindCardBgColor(styleCell, &cr);
-                  row.normalBgColor = cardBg;
-                  if (!row.highlighted) row.backgroundColor = cardBg;
-                  if (fabs(row.layer.cornerRadius - cr) > 0.5) row.layer.cornerRadius = cr;
-
-                  UILabel *refLabel = KometFindLabelInView(styleCell.contentView, 0);
-                  if (refLabel != nil) {
-                      row.titleLabel.font = refLabel.font;
-                      row.titleLabel.textColor = refLabel.textColor;
-                      CGRect lr = [refLabel convertRect:refLabel.bounds toView:styleCell];
-                      if (lr.origin.x > 20.0 && lr.origin.x < 90.0) {
-                          row.titleLeadingX = lr.origin.x;
-                      }
+              // Copy exact card background, cornerRadius & border from OutlineDecorationView
+              if (refInner != nil) {
+                  UIColor *bg = refInner.backgroundColor;
+                  if (bg != nil && ![bg isEqual:[UIColor clearColor]]) {
+                      row.normalBgColor = bg;
+                      if (!row.highlighted) row.backgroundColor = bg;
                   }
-                  UIImageView *refIcon = KometFindLeadingIconInView(styleCell.contentView, styleCell, 0);
-                  if (refIcon != nil) {
-                      CGRect ir = [refIcon convertRect:refIcon.bounds toView:styleCell];
-                      row.iconLeadingX = ir.origin.x;
-                      row.iconSize = MAX(ir.size.width, ir.size.height);
-                      if (refIcon.tintColor != nil) row.iconView.tintColor = refIcon.tintColor;
+                  if (refInner.layer.cornerRadius > 0.0) {
+                      row.layer.cornerRadius = refInner.layer.cornerRadius;
                   }
+                  row.layer.borderWidth = refInner.layer.borderWidth;
+                  row.layer.borderColor = refInner.layer.borderColor;
               } else if (row.normalBgColor == nil) {
                   UIColor *fallbackBg = [UIColor secondarySystemGroupedBackgroundColor];
                   row.normalBgColor = fallbackBg;
                   row.backgroundColor = fallbackBg;
               }
 
-              CGRect rowFrame = CGRectMake(rowX, origY, rowW, rowH);
+              // Copy exact icon, title & chevron metrics from GenericFormCell ("Безопасность")
+              if (styleCell != nil) {
+                  CGFloat cellOffsetX = styleCell.frame.origin.x - cardX;
+                  UILabel *refLabel = KometFindLabelInView(styleCell.contentView, 0);
+                  if (refLabel != nil) {
+                      row.titleLabel.font = refLabel.font;
+                      row.titleLabel.textColor = refLabel.textColor;
+                      CGRect lr = [refLabel convertRect:refLabel.bounds toView:styleCell];
+                      CGFloat tx = lr.origin.x + cellOffsetX;
+                      if (tx > 20.0 && tx < 96.0) row.titleLeadingX = tx;
+                  }
+                  UIImageView *refIcon = KometFindLeadingIconInView(styleCell.contentView, styleCell, 0);
+                  if (refIcon != nil) {
+                      CGRect ir = [refIcon convertRect:refIcon.bounds toView:styleCell];
+                      CGFloat ix = ir.origin.x + cellOffsetX;
+                      if (ix >= 6.0 && ix < 40.0) row.iconLeadingX = ix;
+                      CGFloat isz = MAX(ir.size.width, ir.size.height);
+                      if (isz >= 18.0 && isz <= 34.0) row.iconSize = isz;
+                      if (refIcon.tintColor != nil) row.iconView.tintColor = refIcon.tintColor;
+                      if (refIcon.backgroundColor != nil && ![refIcon.backgroundColor isEqual:[UIColor clearColor]]) {
+                          row.iconView.backgroundColor = refIcon.backgroundColor;
+                          row.iconView.layer.cornerRadius = refIcon.layer.cornerRadius;
+                          row.iconView.clipsToBounds = YES;
+                      }
+                  }
+                  UIImageView *refChev = KometFindTrailingChevronInView(styleCell.contentView, styleCell, 0);
+                  if (refChev != nil) {
+                      row.chevronView.hidden = NO;
+                      if (refChev.image != nil) row.chevronView.image = refChev.image;
+                      if (refChev.tintColor != nil) row.chevronView.tintColor = refChev.tintColor;
+                  } else {
+                      row.chevronView.hidden = YES;
+                  }
+              }
+
+              CGRect rowFrame = CGRectMake(cardX, cardOrigY, cardW, cardH);
               if (!CGRectEqualToRect(row.frame, rowFrame)) {
                   row.frame = rowFrame;
               }
               row.hidden = NO;
 
-              // Shift "О приложении" cell down below Komet Mod whenever it is visible
+              // Shift "О приложении" outline AND cell together by exact shiftDelta (tight native gap!)
+              if (aboutOutline != nil) {
+                  CGFloat targetOutlineY = cardOrigY + shiftDelta;
+                  if (fabs(aboutOutline.frame.origin.y - targetOutlineY) > 0.5) {
+                      CGRect of = aboutOutline.frame;
+                      of.origin.y = targetOutlineY;
+                      aboutOutline.frame = of;
+                      objc_setAssociatedObject(aboutOutline, kKometShiftedYKey, @(targetOutlineY), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                  }
+              }
               UICollectionViewCell *aboutCell = [cv cellForItemAtIndexPath:aboutIP];
-              if (aboutCell != nil && fabs(aboutCell.frame.origin.y - targetAboutY) > 0.5) {
-                  CGRect af = aboutCell.frame;
-                  af.origin.y = targetAboutY;
-                  aboutCell.frame = af;
+              if (aboutCell != nil) {
+                  CGFloat targetCellY = origCellY + shiftDelta;
+                  if (fabs(aboutCell.frame.origin.y - targetCellY) > 0.5) {
+                      CGRect af = aboutCell.frame;
+                      af.origin.y = targetCellY;
+                      aboutCell.frame = af;
+                  }
               }
 
-              // Also shift any footer / version label below "О приложении"
+              // Shift any footer / version view strictly below "О приложении"
               for (UIView *sub in cv.subviews) {
-                  if (sub == row || sub == aboutCell || sub.hidden) continue;
-                  if ([sub isKindOfClass:[UICollectionReusableView class]] && ![sub isKindOfClass:[UICollectionViewCell class]] && sub.frame.origin.y >= origY + rowH - 2.0) {
+                  if (sub == row || sub == aboutCell || sub == aboutOutline || sub.hidden) continue;
+                  if ([sub isKindOfClass:[UICollectionReusableView class]] && ![sub isKindOfClass:[UICollectionViewCell class]]) {
+                      if (outlineCls != Nil && [sub isKindOfClass:outlineCls]) continue;
                       CGFloat sy = sub.frame.origin.y;
                       NSNumber *sOrig = objc_getAssociatedObject(sub, kKometOrigYKey);
                       NSNumber *sShift = objc_getAssociatedObject(sub, kKometShiftedYKey);
                       CGFloat baseSubY = sy;
-                      if (sOrig != nil && sShift != nil && fabs(sy - [sShift doubleValue]) < 1.5) {
+                      if (sOrig != nil && sShift != nil && fabs(sy - [sShift doubleValue]) < 2.0) {
                           baseSubY = [sOrig doubleValue];
-                      } else {
+                      } else if (sy >= cardOrigY + cardH - 2.0) {
                           objc_setAssociatedObject(sub, kKometOrigYKey, @(sy), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                      } else {
+                          continue;
                       }
-                      CGFloat newSubY = baseSubY + shiftDelta;
-                      if (fabs(sy - newSubY) > 0.5) {
-                          CGRect sf = sub.frame;
-                          sf.origin.y = newSubY;
-                          sub.frame = sf;
-                          objc_setAssociatedObject(sub, kKometShiftedYKey, @(newSubY), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                      if (baseSubY >= cardOrigY + cardH - 2.0) {
+                          CGFloat newSubY = baseSubY + shiftDelta;
+                          if (fabs(sy - newSubY) > 0.5) {
+                              CGRect sf = sub.frame;
+                              sf.origin.y = newSubY;
+                              sub.frame = sf;
+                              objc_setAssociatedObject(sub, kKometShiftedYKey, @(newSubY), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                          }
                       }
                   }
               }
 
-              // Add extra bottom contentInset once so scrolling reaches cleanly below "О приложении"
+              // Add exact bottom contentInset once
               if (objc_getAssociatedObject(cv, kKometInsetAddedKey) == nil) {
                   objc_setAssociatedObject(cv, kKometInsetAddedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                   UIEdgeInsets ci = cv.contentInset;
-                  ci.bottom += shiftDelta + 10.0;
+                  ci.bottom += shiftDelta;
                   cv.contentInset = ci;
               }
           }
