@@ -450,6 +450,8 @@ jobs:
           @property (nonatomic, assign) CGFloat iconLeadingX;
           @property (nonatomic, assign) CGFloat iconSize;
           @property (nonatomic, assign) CGFloat titleLeadingX;
+          @property (nonatomic, assign) CGFloat chevronTrailing;
+          @property (nonatomic, assign) CGSize chevronSize;
           @end
 
           @implementation KometSettingsRowView
@@ -459,23 +461,26 @@ jobs:
               if (self) {
                   self.tag = kKometSettingsRowTag;
                   self.clipsToBounds = YES;
-                  self.layer.cornerRadius = 14.0;
+                  self.layer.cornerRadius = 16.0;
                   if (@available(iOS 13.0, *)) {
                       self.layer.cornerCurve = kCACornerCurveContinuous;
                   }
                   self.iconLeadingX = 16.0;
                   self.iconSize = 24.0;
-                  self.titleLeadingX = 52.0;
+                  self.titleLeadingX = 56.0;
+                  self.chevronTrailing = 16.0;
+                  self.chevronSize = CGSizeMake(14.0, 14.0);
 
-                  UIImage *spark = [UIImage systemImageNamed:@"sparkles"];
+                  UIImageSymbolConfiguration *iconCfg = [UIImageSymbolConfiguration configurationWithPointSize:19.0 weight:UIImageSymbolWeightMedium];
+                  UIImage *spark = [UIImage systemImageNamed:@"sparkles" withConfiguration:iconCfg];
                   self.iconView = [[[UIImageView alloc] initWithImage:spark] autorelease];
                   self.iconView.contentMode = UIViewContentModeScaleAspectFit;
-                  self.iconView.tintColor = [UIColor systemBlueColor];
+                  self.iconView.tintColor = [UIColor labelColor];
                   [self addSubview:self.iconView];
 
                   self.titleLabel = [[[UILabel alloc] init] autorelease];
                   self.titleLabel.text = @"Komet Mod";
-                  self.titleLabel.font = [UIFont systemFontOfSize:17.0 weight:UIFontWeightRegular];
+                  self.titleLabel.font = [UIFont systemFontOfSize:16.0 weight:UIFontWeightRegular];
                   self.titleLabel.textColor = [UIColor labelColor];
                   [self addSubview:self.titleLabel];
 
@@ -510,9 +515,11 @@ jobs:
               CGFloat w = self.bounds.size.width;
               CGFloat h = self.bounds.size.height;
               self.iconView.frame = CGRectMake(self.iconLeadingX, (h - self.iconSize) * 0.5, self.iconSize, self.iconSize);
-              CGFloat chevW = 10.0, chevH = 14.0;
-              self.chevronView.frame = CGRectMake(w - 16.0 - chevW, (h - chevH) * 0.5, chevW, chevH);
-              self.titleLabel.frame = CGRectMake(self.titleLeadingX, 0.0, w - self.titleLeadingX - 36.0, h);
+              CGFloat cw = self.chevronSize.width > 4.0 ? self.chevronSize.width : 12.0;
+              CGFloat ch = self.chevronSize.height > 4.0 ? self.chevronSize.height : 14.0;
+              self.chevronView.frame = CGRectMake(w - self.chevronTrailing - cw, (h - ch) * 0.5, cw, ch);
+              CGFloat rightPad = self.chevronView.hidden ? 16.0 : (self.chevronTrailing + cw + 8.0);
+              self.titleLabel.frame = CGRectMake(self.titleLeadingX, 0.0, MAX(40.0, w - self.titleLeadingX - rightPad), h);
           }
 
           @end
@@ -563,8 +570,19 @@ jobs:
               return [UIColor secondarySystemGroupedBackgroundColor];
           }
 
+          static id KometSafeGetObjIvar(id obj, const char *ivarName) {
+              if (obj == nil || ivarName == NULL) return nil;
+              Ivar iv = class_getInstanceVariable(object_getClass(obj), ivarName);
+              if (iv == NULL) return nil;
+              return object_getIvar(obj, iv);
+          }
+
           static UIView *KometFindOutlineInnerView(UIView *decoView) {
               if (decoView == nil) return nil;
+              id ov = KometSafeGetObjIvar(decoView, "outlineView");
+              if ([ov isKindOfClass:[UIView class]]) {
+                  return (UIView *)ov;
+              }
               for (UIView *sub in decoView.subviews) {
                   UIColor *bg = sub.backgroundColor;
                   if (bg != nil && ![bg isEqual:[UIColor clearColor]] && CGColorGetAlpha(bg.CGColor) > 0.05) {
@@ -722,24 +740,17 @@ jobs:
                   row.backgroundColor = fallbackBg;
               }
 
-              // Copy exact icon, title & chevron metrics from GenericFormCell ("Безопасность")
+              // Copy exact icon, title (TextFrameView!) & chevron metrics directly from GenericFormCell ("Безопасность")
               if (styleCell != nil) {
-                  CGFloat cellOffsetX = styleCell.frame.origin.x - cardX;
-                  UILabel *refLabel = KometFindLabelInView(styleCell.contentView, 0);
-                  if (refLabel != nil) {
-                      row.titleLabel.font = refLabel.font;
-                      row.titleLabel.textColor = refLabel.textColor;
-                      CGRect lr = [refLabel convertRect:refLabel.bounds toView:styleCell];
-                      CGFloat tx = lr.origin.x + cellOffsetX;
-                      if (tx > 20.0 && tx < 96.0) row.titleLeadingX = tx;
-                  }
-                  UIImageView *refIcon = KometFindLeadingIconInView(styleCell.contentView, styleCell, 0);
-                  if (refIcon != nil) {
-                      CGRect ir = [refIcon convertRect:refIcon.bounds toView:styleCell];
-                      CGFloat ix = ir.origin.x + cellOffsetX;
-                      if (ix >= 6.0 && ix < 40.0) row.iconLeadingX = ix;
+                  id rawIcon = KometSafeGetObjIvar(styleCell, "iconView");
+                  UIImageView *refIcon = [rawIcon isKindOfClass:[UIImageView class]] ? (UIImageView *)rawIcon : KometFindLeadingIconInView(styleCell.contentView, styleCell, 0);
+                  if (refIcon != nil && !refIcon.hidden && refIcon.bounds.size.width > 4.0) {
+                      CGRect ir = [refIcon convertRect:refIcon.bounds toView:cv];
+                      CGFloat ix = ir.origin.x - cardX;
+                      if (ix >= 4.0 && ix < 44.0) row.iconLeadingX = ix;
                       CGFloat isz = MAX(ir.size.width, ir.size.height);
-                      if (isz >= 18.0 && isz <= 34.0) row.iconSize = isz;
+                      if (isz >= 18.0 && isz <= 36.0) row.iconSize = isz;
+
                       if (refIcon.tintColor != nil) row.iconView.tintColor = refIcon.tintColor;
                       if (refIcon.backgroundColor != nil && ![refIcon.backgroundColor isEqual:[UIColor clearColor]]) {
                           row.iconView.backgroundColor = refIcon.backgroundColor;
@@ -747,14 +758,54 @@ jobs:
                           row.iconView.clipsToBounds = YES;
                       }
                   }
-                  UIImageView *refChev = KometFindTrailingChevronInView(styleCell.contentView, styleCell, 0);
-                  if (refChev != nil) {
+
+                  // titleLabel in GenericFormCell is TextFrameView (UIView), NOT UILabel!
+                  id rawTitle = KometSafeGetObjIvar(styleCell, "titleLabel");
+                  if ([rawTitle isKindOfClass:[UIView class]]) {
+                      UIView *tv = (UIView *)rawTitle;
+                      CGRect tr = [tv convertRect:tv.bounds toView:cv];
+                      CGFloat tx = tr.origin.x - cardX;
+                      if (tx > 20.0 && tx < 100.0) row.titleLeadingX = tx;
+                      if ([tv isKindOfClass:[UILabel class]]) {
+                          row.titleLabel.font = ((UILabel *)tv).font;
+                          row.titleLabel.textColor = ((UILabel *)tv).textColor;
+                      }
+                  } else {
+                      UILabel *refLabel = KometFindLabelInView(styleCell.contentView, 0);
+                      if (refLabel != nil) {
+                          row.titleLabel.font = refLabel.font;
+                          row.titleLabel.textColor = refLabel.textColor;
+                          CGRect lr = [refLabel convertRect:refLabel.bounds toView:cv];
+                          CGFloat tx = lr.origin.x - cardX;
+                          if (tx > 20.0 && tx < 100.0) row.titleLeadingX = tx;
+                      }
+                  }
+
+                  // chevronView in GenericFormCell is _TtC12YAQINFormKit11ChevronView (has chevronIconView)
+                  id rawChev = KometSafeGetObjIvar(styleCell, "chevronView");
+                  UIImageView *refChev = nil;
+                  if ([rawChev isKindOfClass:[UIView class]] && !((UIView *)rawChev).hidden) {
+                      id innerChev = KometSafeGetObjIvar(rawChev, "chevronIconView");
+                      if ([innerChev isKindOfClass:[UIImageView class]]) {
+                          refChev = (UIImageView *)innerChev;
+                      } else {
+                          refChev = KometFindTrailingChevronInView((UIView *)rawChev, styleCell, 0);
+                      }
+                  } else {
+                      refChev = KometFindTrailingChevronInView(styleCell.contentView, styleCell, 0);
+                  }
+                  if (refChev != nil && !refChev.hidden && refChev.bounds.size.width > 2.0) {
                       row.chevronView.hidden = NO;
                       if (refChev.image != nil) row.chevronView.image = refChev.image;
                       if (refChev.tintColor != nil) row.chevronView.tintColor = refChev.tintColor;
+                      CGRect cr2 = [refChev convertRect:refChev.bounds toView:cv];
+                      row.chevronSize = cr2.size;
+                      CGFloat trailing = (cardX + cardW) - CGRectGetMaxX(cr2);
+                      if (trailing >= 6.0 && trailing <= 32.0) row.chevronTrailing = trailing;
                   } else {
                       row.chevronView.hidden = YES;
                   }
+                  [row setNeedsLayout];
               }
 
               CGRect rowFrame = CGRectMake(cardX, cardOrigY, cardW, cardH);
@@ -811,12 +862,17 @@ jobs:
                   }
               }
 
-              // Add exact bottom contentInset once
+              // Add extra bottom contentInset so user can scroll comfortably past "О приложении" above the Liquid Glass TabBar
               if (objc_getAssociatedObject(cv, kKometInsetAddedKey) == nil) {
                   objc_setAssociatedObject(cv, kKometInsetAddedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                   UIEdgeInsets ci = cv.contentInset;
-                  ci.bottom += shiftDelta;
+                  ci.bottom += shiftDelta + 96.0;
                   cv.contentInset = ci;
+                  if (@available(iOS 13.0, *)) {
+                      UIEdgeInsets si = cv.verticalScrollIndicatorInsets;
+                      si.bottom += shiftDelta + 96.0;
+                      cv.verticalScrollIndicatorInsets = si;
+                  }
               }
           }
 
