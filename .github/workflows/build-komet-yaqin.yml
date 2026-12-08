@@ -381,7 +381,20 @@ jobs:
           - (void)viewDidLoad {
               [super viewDidLoad];
               UIColor *screenBg = gCapturedScreenBg ?: [UIColor systemGroupedBackgroundColor];
+              UIColor *textCol = gCapturedTextColor ?: [UIColor labelColor];
               self.view.backgroundColor = screenBg;
+
+              // Match MAX's exact top navigation bar color & remove seam
+              if (@available(iOS 13.0, *)) {
+                  UINavigationBarAppearance *navApp = [[[UINavigationBarAppearance alloc] init] autorelease];
+                  [navApp configureWithOpaqueBackground];
+                  navApp.backgroundColor = screenBg;
+                  navApp.shadowColor = [UIColor clearColor];
+                  navApp.titleTextAttributes = @{ NSForegroundColorAttributeName: textCol };
+                  self.navigationItem.standardAppearance = navApp;
+                  self.navigationItem.scrollEdgeAppearance = navApp;
+                  self.navigationItem.compactAppearance = navApp;
+              }
 
               if (self.navigationController == nil || self.navigationController.viewControllers.count <= 1) {
                   self.navigationItem.rightBarButtonItem = [[[UIBarButtonItem alloc]
@@ -683,6 +696,72 @@ jobs:
               return decoView;
           }
 
+          static UIColor *KometNonClearColorFromLayer(CALayer *layer) {
+              if (layer == nil) return nil;
+              if (layer.backgroundColor != NULL && CGColorGetAlpha(layer.backgroundColor) > 0.05) {
+                  return [UIColor colorWithCGColor:layer.backgroundColor];
+              }
+              if ([layer isKindOfClass:[CAShapeLayer class]]) {
+                  CGColorRef fc = ((CAShapeLayer *)layer).fillColor;
+                  if (fc != NULL && CGColorGetAlpha(fc) > 0.05) {
+                      return [UIColor colorWithCGColor:fc];
+                  }
+              }
+              return nil;
+          }
+
+          static void KometInspectCardLayerTree(CALayer *layer, UIColor **outColor, CGFloat *outRadius, CGFloat *outBorderW, CGColorRef *outBorderC, int depth) {
+              if (layer == nil || depth > 5) return;
+              if (*outColor == nil) {
+                  UIColor *c = KometNonClearColorFromLayer(layer);
+                  if (c != nil) *outColor = c;
+              }
+              if (*outRadius <= 0.0) {
+                  if (layer.cornerRadius > 0.0) *outRadius = layer.cornerRadius;
+                  else if (layer.mask != nil && layer.mask.cornerRadius > 0.0) *outRadius = layer.mask.cornerRadius;
+              }
+              if (*outBorderW <= 0.0 && layer.borderWidth > 0.0 && layer.borderColor != NULL) {
+                  *outBorderW = layer.borderWidth;
+                  *outBorderC = layer.borderColor;
+              }
+              for (CALayer *sub in layer.sublayers) {
+                  KometInspectCardLayerTree(sub, outColor, outRadius, outBorderW, outBorderC, depth + 1);
+              }
+          }
+
+          static void KometInspectCardViewTree(UIView *view, UIColor **outColor, CGFloat *outRadius, CGFloat *outBorderW, CGColorRef *outBorderC, int depth) {
+              if (view == nil || depth > 4) return;
+              if (*outColor == nil && view.backgroundColor != nil && ![view.backgroundColor isEqual:[UIColor clearColor]] && CGColorGetAlpha(view.backgroundColor.CGColor) > 0.05) {
+                  *outColor = view.backgroundColor;
+              }
+              KometInspectCardLayerTree(view.layer, outColor, outRadius, outBorderW, outBorderC, 0);
+              for (UIView *sub in view.subviews) {
+                  if ([sub isKindOfClass:[UILabel class]] || [sub isKindOfClass:[UIImageView class]]) continue;
+                  KometInspectCardViewTree(sub, outColor, outRadius, outBorderW, outBorderC, depth + 1);
+              }
+          }
+
+          static UIColor *KometFindDeepScreenBgColor(UICollectionView *cv) {
+              if (cv == nil) return nil;
+              if (cv.backgroundView != nil) {
+                  UIColor *c = cv.backgroundView.backgroundColor;
+                  if (c != nil && ![c isEqual:[UIColor clearColor]] && CGColorGetAlpha(c.CGColor) > 0.5) return c;
+                  c = KometNonClearColorFromLayer(cv.backgroundView.layer);
+                  if (c != nil) return c;
+              }
+              UIView *cur = cv;
+              int steps = 0;
+              while (cur != nil && steps < 10) {
+                  UIColor *c = cur.backgroundColor;
+                  if (c != nil && ![c isEqual:[UIColor clearColor]] && CGColorGetAlpha(c.CGColor) > 0.5) return c;
+                  c = KometNonClearColorFromLayer(cur.layer);
+                  if (c != nil && CGColorGetAlpha(c.CGColor) > 0.5) return c;
+                  cur = cur.superview;
+                  steps++;
+              }
+              return nil;
+          }
+
           static UIImageView *KometFindTrailingChevronInView(UIView *view, UIView *cell, int depth) {
               if (view == nil || depth > 6) return nil;
               if ([view isKindOfClass:[UIImageView class]]) {
@@ -813,38 +892,52 @@ jobs:
                   [cv addSubview:row];
               }
 
-              // Capture live screen background color for KometSettingsViewController
-              UIColor *cvBg = cv.backgroundColor;
-              if (cvBg == nil || [cvBg isEqual:[UIColor clearColor]]) cvBg = cv.superview.backgroundColor;
-              if (cvBg != nil && ![cvBg isEqual:[UIColor clearColor]]) {
+              // Capture live screen background color by walking cv -> ancestors -> layers
+              UIColor *cvBg = KometFindDeepScreenBgColor(cv);
+              if (cvBg != nil) {
                   [gCapturedScreenBg release];
                   gCapturedScreenBg = [cvBg retain];
               }
               if (cardX >= 8.0 && cardX <= 32.0) gCapturedCardInsetX = cardX;
 
-              // Copy exact card background, cornerRadius & border from OutlineDecorationView
+              // Deep-inspect exact card color, cornerRadius & border from OutlineDecorationView + styleCell.backgroundView + styleCell
+              UIColor *foundCardBg = nil;
+              CGFloat foundRadius = 0.0;
+              CGFloat foundBorderW = 0.0;
+              CGColorRef foundBorderC = NULL;
+
               if (refInner != nil) {
-                  UIColor *bg = refInner.backgroundColor;
-                  if (bg != nil && ![bg isEqual:[UIColor clearColor]]) {
-                      row.normalBgColor = bg;
-                      if (!row.highlighted) row.backgroundColor = bg;
-                      [gCapturedCardBg release];
-                      gCapturedCardBg = [bg retain];
-                  }
-                  if (refInner.layer.cornerRadius > 0.0) {
-                      row.layer.cornerRadius = refInner.layer.cornerRadius;
-                      gCapturedCardRadius = refInner.layer.cornerRadius;
-                  }
-                  row.layer.borderWidth = refInner.layer.borderWidth;
-                  row.layer.borderColor = refInner.layer.borderColor;
-                  gCapturedBorderWidth = refInner.layer.borderWidth;
-                  if (gCapturedBorderCol != NULL) { CGColorRelease(gCapturedBorderCol); gCapturedBorderCol = NULL; }
-                  if (refInner.layer.borderColor != NULL) gCapturedBorderCol = CGColorRetain(refInner.layer.borderColor);
+                  KometInspectCardViewTree(refInner, &foundCardBg, &foundRadius, &foundBorderW, &foundBorderC, 0);
+              }
+              if (refOutline != nil && (foundCardBg == nil || foundRadius <= 0.0)) {
+                  KometInspectCardViewTree(refOutline, &foundCardBg, &foundRadius, &foundBorderW, &foundBorderC, 0);
+              }
+              if (styleCell != nil && styleCell.backgroundView != nil && (foundCardBg == nil || foundRadius <= 0.0)) {
+                  KometInspectCardViewTree(styleCell.backgroundView, &foundCardBg, &foundRadius, &foundBorderW, &foundBorderC, 0);
+              }
+              if (styleCell != nil && (foundCardBg == nil || foundRadius <= 0.0)) {
+                  KometInspectCardViewTree(styleCell, &foundCardBg, &foundRadius, &foundBorderW, &foundBorderC, 0);
+              }
+
+              if (foundCardBg != nil) {
+                  row.normalBgColor = foundCardBg;
+                  if (!row.highlighted) row.backgroundColor = foundCardBg;
+                  [gCapturedCardBg release];
+                  gCapturedCardBg = [foundCardBg retain];
               } else if (row.normalBgColor == nil) {
                   UIColor *fallbackBg = [UIColor secondarySystemGroupedBackgroundColor];
                   row.normalBgColor = fallbackBg;
                   row.backgroundColor = fallbackBg;
               }
+              if (foundRadius > 0.0) {
+                  row.layer.cornerRadius = foundRadius;
+                  gCapturedCardRadius = foundRadius;
+              }
+              row.layer.borderWidth = foundBorderW;
+              row.layer.borderColor = foundBorderC;
+              gCapturedBorderWidth = foundBorderW;
+              if (gCapturedBorderCol != NULL) { CGColorRelease(gCapturedBorderCol); gCapturedBorderCol = NULL; }
+              if (foundBorderC != NULL) gCapturedBorderCol = CGColorRetain(foundBorderC);
 
               // Copy exact icon, title (TextFrameView!) & chevron metrics directly from GenericFormCell ("Безопасность")
               if (styleCell != nil) {
