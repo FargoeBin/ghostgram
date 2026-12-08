@@ -223,7 +223,7 @@ jobs:
           static UIColor *gCapturedIconTint     = nil;
           static UIColor *gCapturedTextColor    = nil;
           static CGColorRef gCapturedBorderCol  = NULL;
-          static CGFloat gCapturedCardRadius    = 16.0;
+          static CGFloat gCapturedCardRadius    = 27.0;
           static CGFloat gCapturedBorderWidth   = 0.0;
           static CGFloat gCapturedCardInsetX    = 16.0;
           static CGFloat gCapturedIconLeadingX  = 16.0;
@@ -961,7 +961,9 @@ jobs:
                   row.normalBgColor = fallbackBg;
                   row.backgroundColor = fallbackBg;
               }
-              if (foundRadius > 0.0) {
+              // Exact cornerRadius from OutlineDecorationView binary: 27.0 on iOS 26/27, 17.0 on older iOS
+              gCapturedCardRadius = (NSClassFromString(@"UIGlassEffect") != Nil) ? 27.0 : 17.0;
+              if (foundRadius >= 17.0 && foundRadius <= 30.0) {
                   gCapturedCardRadius = foundRadius;
               }
               gCapturedBorderWidth = foundBorderW;
