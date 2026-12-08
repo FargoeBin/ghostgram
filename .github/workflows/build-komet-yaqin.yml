@@ -1071,6 +1071,72 @@ jobs:
 
           static const void *kKometBoundAnimViewKey = &kKometBoundAnimViewKey;
           static const void *kKometBoundIconKey     = &kKometBoundIconKey;
+          static const void *kKometPinnedAnimKey    = &kKometPinnedAnimKey;
+
+          static Class gRLottieCGViewClass = Nil;
+          static Class gRLottieViewClass = Nil;
+          static IMP gOrigRLottieCGSetHidden = NULL;
+          static IMP gOrigRLottieCGSetAlpha = NULL;
+          static IMP gOrigRLottieCGSetCompletion = NULL;
+          static IMP gOrigRLottieCGPrepareReuse = NULL;
+          static IMP gOrigRLottieSetHidden = NULL;
+          static IMP gOrigRLottieSetAlpha = NULL;
+          static IMP gOrigRLottiePrepareReuse = NULL;
+
+          static void Hook_RLottieCGSetHidden(id self, SEL _cmd, BOOL hidden) {
+              if (hidden && objc_getAssociatedObject(self, kKometPinnedAnimKey) != nil) hidden = NO;
+              if (gOrigRLottieCGSetHidden) {
+                  ((void (*)(id, SEL, BOOL))gOrigRLottieCGSetHidden)(self, _cmd, hidden);
+              } else if (gRLottieCGViewClass != Nil) {
+                  struct objc_super sup = { self, class_getSuperclass(gRLottieCGViewClass) };
+                  ((void (*)(struct objc_super *, SEL, BOOL))objc_msgSendSuper)(&sup, _cmd, hidden);
+              }
+          }
+
+          static void Hook_RLottieCGSetAlpha(id self, SEL _cmd, CGFloat alpha) {
+              if (alpha < 0.5 && objc_getAssociatedObject(self, kKometPinnedAnimKey) != nil) alpha = 1.0;
+              if (gOrigRLottieCGSetAlpha) {
+                  ((void (*)(id, SEL, CGFloat))gOrigRLottieCGSetAlpha)(self, _cmd, alpha);
+              } else if (gRLottieCGViewClass != Nil) {
+                  struct objc_super sup = { self, class_getSuperclass(gRLottieCGViewClass) };
+                  ((void (*)(struct objc_super *, SEL, CGFloat))objc_msgSendSuper)(&sup, _cmd, alpha);
+              }
+          }
+
+          static void Hook_RLottieCGSetCompletion(id self, SEL _cmd, id block) {
+              if (objc_getAssociatedObject(self, kKometPinnedAnimKey) != nil) return;
+              ((void (*)(id, SEL, id))gOrigRLottieCGSetCompletion)(self, _cmd, block);
+          }
+
+          static void Hook_RLottieCGPrepareReuse(id self, SEL _cmd) {
+              if (objc_getAssociatedObject(self, kKometPinnedAnimKey) != nil) return;
+              ((void (*)(id, SEL))gOrigRLottieCGPrepareReuse)(self, _cmd);
+          }
+
+          static void Hook_RLottieSetHidden(id self, SEL _cmd, BOOL hidden) {
+              if (hidden && objc_getAssociatedObject(self, kKometPinnedAnimKey) != nil) hidden = NO;
+              if (gOrigRLottieSetHidden) {
+                  ((void (*)(id, SEL, BOOL))gOrigRLottieSetHidden)(self, _cmd, hidden);
+              } else if (gRLottieViewClass != Nil) {
+                  struct objc_super sup = { self, class_getSuperclass(gRLottieViewClass) };
+                  ((void (*)(struct objc_super *, SEL, BOOL))objc_msgSendSuper)(&sup, _cmd, hidden);
+              }
+          }
+
+          static void Hook_RLottieSetAlpha(id self, SEL _cmd, CGFloat alpha) {
+              if (alpha < 0.5 && objc_getAssociatedObject(self, kKometPinnedAnimKey) != nil) alpha = 1.0;
+              if (gOrigRLottieSetAlpha) {
+                  ((void (*)(id, SEL, CGFloat))gOrigRLottieSetAlpha)(self, _cmd, alpha);
+              } else if (gRLottieViewClass != Nil) {
+                  struct objc_super sup = { self, class_getSuperclass(gRLottieViewClass) };
+                  ((void (*)(struct objc_super *, SEL, CGFloat))objc_msgSendSuper)(&sup, _cmd, alpha);
+              }
+          }
+
+          static void Hook_RLottiePrepareReuse(id self, SEL _cmd) {
+              if (objc_getAssociatedObject(self, kKometPinnedAnimKey) != nil) return;
+              ((void (*)(id, SEL))gOrigRLottiePrepareReuse)(self, _cmd);
+          }
 
           static UIView *KometFindRealLottieAnimationView(UIView *ctrl, int depth) {
               if (ctrl == nil || depth > 4) return nil;
@@ -1224,6 +1290,16 @@ jobs:
                   if (animView == nil) continue;
 
                   // Permanently mount animView in icon.superview and hide static icon
+                  objc_setAssociatedObject(animView, kKometPinnedAnimKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                  if ([animView respondsToSelector:@selector(setAnimationCompletion:)] && gOrigRLottieCGSetCompletion) {
+                      ((void (*)(id, SEL, id))gOrigRLottieCGSetCompletion)(animView, @selector(setAnimationCompletion:), nil);
+                  }
+                  for (UIView *sub in animView.subviews) {
+                      objc_setAssociatedObject(sub, kKometPinnedAnimKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                      if ([sub respondsToSelector:@selector(setAnimationCompletion:)] && gOrigRLottieCGSetCompletion) {
+                          ((void (*)(id, SEL, id))gOrigRLottieCGSetCompletion)(sub, @selector(setAnimationCompletion:), nil);
+                      }
+                  }
                   if (animView.superview != icon.superview) {
                       animView.translatesAutoresizingMaskIntoConstraints = YES;
                       [icon.superview addSubview:animView];
@@ -1538,7 +1614,17 @@ jobs:
               KometHookMethod("YAQINPNWClient", "sendCommand:withData:retry:ack:", (IMP)Hook_SendCommandRetry, &gOrigSendCmdRetry);
               KometHookMethod("YAQINPNWClient", "sendCommand:withData:ack:", (IMP)Hook_SendCommandAck, &gOrigSendCmdAck);
 
-              // 7. Native iOS 26/27 Liquid Glass TabBar + Badges + Icon Animations
+              // 7. Native iOS 26/27 Liquid Glass TabBar + Badges + Permanent Lottie Icons
+              gRLottieCGViewClass = objc_getClass("_TtC12YAQINRLottie13RLottieCGView");
+              gRLottieViewClass   = objc_getClass("_TtC12YAQINRLottie11RLottieView");
+              KometHookOrAddMethod("_TtC12YAQINRLottie13RLottieCGView", "setHidden:", "v@:B", (IMP)Hook_RLottieCGSetHidden, &gOrigRLottieCGSetHidden);
+              KometHookOrAddMethod("_TtC12YAQINRLottie13RLottieCGView", "setAlpha:", "v@:d", (IMP)Hook_RLottieCGSetAlpha, &gOrigRLottieCGSetAlpha);
+              KometHookMethod("_TtC12YAQINRLottie13RLottieCGView", "setAnimationCompletion:", (IMP)Hook_RLottieCGSetCompletion, &gOrigRLottieCGSetCompletion);
+              KometHookMethod("_TtC12YAQINRLottie13RLottieCGView", "prepareForReuse", (IMP)Hook_RLottieCGPrepareReuse, &gOrigRLottieCGPrepareReuse);
+              KometHookOrAddMethod("_TtC12YAQINRLottie11RLottieView", "setHidden:", "v@:B", (IMP)Hook_RLottieSetHidden, &gOrigRLottieSetHidden);
+              KometHookOrAddMethod("_TtC12YAQINRLottie11RLottieView", "setAlpha:", "v@:d", (IMP)Hook_RLottieSetAlpha, &gOrigRLottieSetAlpha);
+              KometHookMethod("_TtC12YAQINRLottie11RLottieView", "prepareForReuse", (IMP)Hook_RLottiePrepareReuse, &gOrigRLottiePrepareReuse);
+
               KometHookMethod("UITabBarItem", "setBadgeValue:", (IMP)Hook_TabBarItemSetBadgeValue, &gOrigSetBadgeValue);
               KometHookMethod("YAQINUnreadBadgeController", "setBadgeValue:forChat:", (IMP)Hook_BadgeSetForChat, &gOrigBadgeSetForChat);
               KometHookMethod("YAQINUnreadBadgeController", "setBadgeValuesForChats:", (IMP)Hook_BadgeSetForChats, &gOrigBadgeSetForChats);
@@ -1616,8 +1702,7 @@ jobs:
           gh release create "$TAG" out/Max_Yaqin_1.3.0_Komet_LiquidGlass.ipa out/KometYaqinMod.dylib \
             --repo "${GITHUB_REPOSITORY}" \
             --title "Max Yaqin 1.3.0 + Komet Mod + Native Liquid Glass (v${GITHUB_RUN_NUMBER})" \
-            --notes "KometYaqinMod v10 (v3 stable baseline + Permanent Real Lottie Icons in Liquid Glass TabBar + Chats Badge Fix):
-          - Permanently replaced static UITabBar icons with Yaqin's real Lottie animationViews (no icon swap/jump after animation finishes — stays smoothly on its final static frame!)
-          - Fixed Chats tab animation & badge collision (skips badge views when locating tab slots)
+            --notes "KometYaqinMod v11 (v3 stable baseline + Fixed Disappearing Lottie TabBar Icons + Chats Badge Fix):
+          - Fixed Lottie tab icons disappearing after animation finishes (hooks RLottieCGView/RLottieView setHidden:, setAlpha:, setAnimationCompletion:, prepareForReuse for pinned tab bar animationViews so they stay visible on their final static frame)
           - Active tab tinted with UITabBar.tintColor, inactive tabs with unselectedItemTintColor
           - No tab switch vibration, Chats unread badge fix, all v3 Komet features & notifications intact"
