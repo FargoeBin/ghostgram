@@ -13,7 +13,7 @@ jobs:
     timeout-minutes: 10
 
     steps:
-      - name: Compile KometYaqinMod.dylib v5 (Full Komet Design + Native Liquid Glass)
+      - name: Compile KometYaqinMod.dylib v6 (Freeze-Fix + Full Komet Design + Native Liquid Glass)
         run: |
           set -euxo pipefail
 
@@ -84,6 +84,10 @@ jobs:
           static Class gYAQINMessageTextClass = Nil;
           static Class gMessageCellClass = Nil;
           static Class gTimeAndStatusClass = Nil;
+          static Class gSettingsHeaderClass = Nil;
+          static Class gNavItemsIslandClass = Nil;
+          static Class gInputViewClass = Nil;
+          static const void *kKometTableStyledKey = &kKometTableStyledKey;
 
           @interface KometYAQINMessageTextDecl : NSObject
           - (instancetype)initWithText:(NSString *)text elements:(NSArray *)elements;
@@ -229,21 +233,24 @@ jobs:
           // ============================================================================
 
           static UIVisualEffect *KometCreateNativeLiquidGlassEffect(BOOL dark) {
-              Class glassCls = NSClassFromString(@"UIGlassEffect");
-              if (glassCls != Nil) {
-                  SEL styleSel = sel_registerName("effectWithStyle:");
-                  if ([glassCls respondsToSelector:styleSel]) {
-                      id eff = ((id (*)(id, SEL, NSInteger))objc_msgSend)(glassCls, styleSel, 0);
-                      if (eff != nil) {
-                          SEL intSel = sel_registerName("setInteractive:");
-                          if ([eff respondsToSelector:intSel]) {
-                              ((void (*)(id, SEL, BOOL))objc_msgSend)(eff, intSel, YES);
+              @try {
+                  Class glassCls = NSClassFromString(@"UIGlassEffect");
+                  if (glassCls != Nil) {
+                      SEL styleSel = sel_registerName("effectWithStyle:");
+                      if ([glassCls respondsToSelector:styleSel]) {
+                          id eff = ((id (*)(id, SEL, NSInteger))objc_msgSend)(glassCls, styleSel, 0);
+                          if (eff != nil) {
+                              SEL intSel = sel_registerName("setInteractive:");
+                              if ([eff respondsToSelector:intSel]) {
+                                  ((void (*)(id, SEL, BOOL))objc_msgSend)(eff, intSel, YES);
+                              }
+                              return (UIVisualEffect *)eff;
                           }
-                          return (UIVisualEffect *)eff;
                       }
+                      id eff = [[[glassCls alloc] init] autorelease];
+                      if (eff != nil) return (UIVisualEffect *)eff;
                   }
-                  id eff = [[[glassCls alloc] init] autorelease];
-                  if (eff != nil) return (UIVisualEffect *)eff;
+              } @catch (NSException *ex) {
               }
               return [UIBlurEffect effectWithStyle:(dark ? UIBlurEffectStyleSystemUltraThinMaterialDark : UIBlurEffectStyleSystemUltraThinMaterialLight)];
           }
@@ -254,7 +261,9 @@ jobs:
               CGRect targetFrame = UIEdgeInsetsInsetRect(view.bounds, insets);
               if (targetFrame.size.width < 20.0 || targetFrame.size.height < 20.0) return;
 
-              view.backgroundColor = [UIColor clearColor];
+              if (![view.backgroundColor isEqual:[UIColor clearColor]]) {
+                  view.backgroundColor = [UIColor clearColor];
+              }
 
               UIVisualEffectView *glass = (UIVisualEffectView *)[view viewWithTag:kKometGlassBgTag];
               if (glass == nil || ![glass isKindOfClass:[UIVisualEffectView class]]) {
@@ -262,16 +271,17 @@ jobs:
                   glass.tag = kKometGlassBgTag;
                   glass.userInteractionEnabled = NO;
                   glass.clipsToBounds = YES;
+                  glass.frame = targetFrame;
                   [view insertSubview:glass atIndex:0];
+              } else if (!CGRectEqualToRect(glass.frame, targetFrame)) {
+                  glass.frame = targetFrame;
               }
-              glass.frame = targetFrame;
               CGFloat r = MIN(targetFrame.size.height * 0.5, maxRadius);
-              glass.layer.cornerRadius = r;
-              if (@available(iOS 13.0, *)) {
-                  glass.layer.cornerCurve = kCACornerCurveContinuous;
-              }
-              if (view.subviews.firstObject != glass) {
-                  [view sendSubviewToBack:glass];
+              if (fabs(glass.layer.cornerRadius - r) > 0.5) {
+                  glass.layer.cornerRadius = r;
+                  if (@available(iOS 13.0, *)) {
+                      glass.layer.cornerCurve = kCACornerCurveContinuous;
+                  }
               }
           }
 
@@ -773,8 +783,8 @@ jobs:
           static void Hook_SettingsHeaderLayout(id self, SEL _cmd) {
               if (gOrigSettingsHeaderLayout) {
                   ((void (*)(id, SEL))gOrigSettingsHeaderLayout)(self, _cmd);
-              } else {
-                  struct objc_super sup = { self, class_getSuperclass(object_getClass(self)) };
+              } else if (gSettingsHeaderClass != Nil) {
+                  struct objc_super sup = { self, class_getSuperclass(gSettingsHeaderClass) };
                   ((void (*)(struct objc_super *, SEL))objc_msgSendSuper)(&sup, _cmd);
               }
               KometAttachButtonToSettingsHeader((UIView *)self);
@@ -915,8 +925,13 @@ jobs:
               }
               if ([sv isKindOfClass:[UITableView class]]) {
                   UITableView *tv = (UITableView *)sv;
-                  tv.backgroundColor = bg;
-                  tv.separatorColor = KometSeparator(dark);
+                  NSNumber *key = @(dark ? (KometBool(kKometAmoledEnabled, NO) ? 2 : 1) : 0);
+                  NSNumber *prev = objc_getAssociatedObject(tv, kKometTableStyledKey);
+                  if (![prev isEqualToNumber:key]) {
+                      objc_setAssociatedObject(tv, kKometTableStyledKey, key, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                      tv.backgroundColor = bg;
+                      tv.separatorColor = KometSeparator(dark);
+                  }
               }
           }
 
@@ -928,15 +943,8 @@ jobs:
                   navBar.tintColor = KometAccentColor(dark);
               }
               if (KometBool(kKometLiquidGlassEnabled, YES)) {
-                  navBar.backgroundColor = [UIColor clearColor];
-                  // Hide solid opaque background subviews while keeping islands & content visible
-                  for (UIView *sub in navBar.subviews) {
-                      NSString *cls = NSStringFromClass([sub class]);
-                      if ([sub isKindOfClass:[UIVisualEffectView class]] && sub.tag != kKometGlassBgTag) {
-                          sub.hidden = YES;
-                      } else if (cls != nil && ([cls rangeOfString:@"Background"].location != NSNotFound || [cls rangeOfString:@"Separator"].location != NSNotFound)) {
-                          sub.hidden = YES;
-                      }
+                  if (![navBar.backgroundColor isEqual:[UIColor clearColor]]) {
+                      navBar.backgroundColor = [UIColor clearColor];
                   }
               }
           }
@@ -953,10 +961,9 @@ jobs:
 
           static void KometStyleNavGlassIsland(UIView *island) {
               if (island == nil || !KometBool(kKometLiquidGlassEnabled, YES)) return;
-              // Clear any nested blur/solid background inside the island before applying native UIGlassEffect
               for (UIView *sub in island.subviews) {
                   if (sub.tag == kKometGlassBgTag) continue;
-                  if ([sub isKindOfClass:[UIVisualEffectView class]]) {
+                  if ([sub isKindOfClass:[UIVisualEffectView class]] && !sub.hidden) {
                       sub.hidden = YES;
                   }
               }
@@ -976,8 +983,8 @@ jobs:
           static void Hook_NavItemsIslandLayout(id self, SEL _cmd) {
               if (gOrigNavItemsIslandLayout) {
                   ((void (*)(id, SEL))gOrigNavItemsIslandLayout)(self, _cmd);
-              } else {
-                  struct objc_super sup = { self, class_getSuperclass(object_getClass(self)) };
+              } else if (gNavItemsIslandClass != Nil) {
+                  struct objc_super sup = { self, class_getSuperclass(gNavItemsIslandClass) };
                   ((void (*)(struct objc_super *, SEL))objc_msgSendSuper)(&sup, _cmd);
               }
               KometStyleNavGlassIsland((UIView *)self);
@@ -992,24 +999,15 @@ jobs:
               }
               if (!KometBool(kKometLiquidGlassEnabled, YES)) return;
 
-              inputBar.backgroundColor = [UIColor clearColor];
-              // Make superview bar background transparent so chat scrolls under the glass composer pill
-              if (inputBar.superview != nil) {
-                  NSString *scls = NSStringFromClass([inputBar.superview class]);
-                  if (scls && ([scls rangeOfString:@"Input"].location != NSNotFound || [scls rangeOfString:@"Composer"].location != NSNotFound)) {
-                      inputBar.superview.backgroundColor = [UIColor clearColor];
-                  }
+              if (![inputBar.backgroundColor isEqual:[UIColor clearColor]]) {
+                  inputBar.backgroundColor = [UIColor clearColor];
               }
               for (UIView *sub in inputBar.subviews) {
                   if (sub.tag == kKometGlassBgTag) continue;
-                  if ([sub isKindOfClass:[UIVisualEffectView class]]) {
+                  if ([sub isKindOfClass:[UIVisualEffectView class]] && !sub.hidden) {
                       sub.hidden = YES;
                   } else if ([sub isKindOfClass:[UITextView class]]) {
-                      sub.backgroundColor = [UIColor clearColor];
-                      sub.layer.borderWidth = 0.0;
-                  } else {
-                      NSString *cls = NSStringFromClass([sub class]);
-                      if (cls && ([cls rangeOfString:@"Background"].location != NSNotFound || [cls rangeOfString:@"Island"].location != NSNotFound)) {
+                      if (![sub.backgroundColor isEqual:[UIColor clearColor]]) {
                           sub.backgroundColor = [UIColor clearColor];
                       }
                   }
@@ -1025,8 +1023,8 @@ jobs:
           static void Hook_InputViewLayout(id self, SEL _cmd) {
               if (gOrigInputViewLayout) {
                   ((void (*)(id, SEL))gOrigInputViewLayout)(self, _cmd);
-              } else {
-                  struct objc_super sup = { self, class_getSuperclass(object_getClass(self)) };
+              } else if (gInputViewClass != Nil) {
+                  struct objc_super sup = { self, class_getSuperclass(gInputViewClass) };
                   ((void (*)(struct objc_super *, SEL))objc_msgSendSuper)(&sup, _cmd);
               }
               KometStyleLiquidGlassInputBar((UIView *)self);
@@ -1605,6 +1603,9 @@ jobs:
               gYAQINMessageTextClass = objc_getClass("YAQINMessageText");
               gMessageCellClass      = objc_getClass("_TtC13ChatHistoryUI11MessageCell");
               gTimeAndStatusClass    = objc_getClass("_TtC13ChatHistoryUI24MessageTimeAndStatusView");
+              gSettingsHeaderClass   = objc_getClass("_TtC10SettingsUI18SettingsHeaderView");
+              gNavItemsIslandClass   = objc_getClass("_TtC10YAQINUIKit24NavigationBarItemsIsland");
+              gInputViewClass        = objc_getClass("_TtC13YAQINInputBar14YAQINInputView");
 
               if (KometBool(kKometDesignEnabled, YES)) {
                   UIColor *accent = KometDynamicAccentColor();
