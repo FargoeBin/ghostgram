@@ -598,7 +598,7 @@ jobs:
                   [self addSubview:self.chevronView];
 
                   self.separatorView = [[[UIView alloc] init] autorelease];
-                  self.separatorView.backgroundColor = [UIColor separatorColor];
+                  self.separatorView.backgroundColor = [[UIColor separatorColor] colorWithAlphaComponent:0.45];
                   [self addSubview:self.separatorView];
 
                   [self addTarget:[KometMenuLauncher shared] action:@selector(openKometSettings:) forControlEvents:UIControlEventTouchUpInside];
@@ -617,8 +617,16 @@ jobs:
 
           - (void)setHighlighted:(BOOL)highlighted {
               [super setHighlighted:highlighted];
+              BOOL isDark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+              UIColor *hiColor = isDark ? [UIColor colorWithWhite:1.0 alpha:0.07] : [UIColor colorWithWhite:0.0 alpha:0.05];
               UIColor *base = self.embeddedInOutline ? [UIColor clearColor] : (self.normalBgColor ?: [UIColor secondarySystemGroupedBackgroundColor]);
-              self.backgroundColor = highlighted ? [UIColor systemFillColor] : base;
+              if (highlighted) {
+                  self.backgroundColor = hiColor;
+              } else {
+                  [UIView animateWithDuration:0.16 animations:^{
+                      self.backgroundColor = base;
+                  }];
+              }
           }
 
           - (void)layoutSubviews {
@@ -1077,6 +1085,7 @@ jobs:
               row.hidden = NO;
 
               // Expand "О приложении"'s OutlineDecorationView height so ONE single card wraps BOTH Komet Mod & О приложении!
+              UICollectionViewCell *aboutCell = [cv cellForItemAtIndexPath:aboutIP];
               if (aboutOutline != nil) {
                   CGFloat targetOutlineH = origAboutOutlineH + rowH;
                   if (fabs(aboutOutline.frame.size.height - targetOutlineH) > 0.5) {
@@ -1087,6 +1096,22 @@ jobs:
                       [aboutOutline layoutIfNeeded];
                       objc_setAssociatedObject(aboutOutline, kKometShiftedYKey, @(targetOutlineH), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                   }
+                  UIView *aboutInner = KometFindOutlineInnerView(aboutOutline);
+                  if (aboutInner != nil && aboutInner != aboutOutline) {
+                      CGRect innerInCV = [aboutInner convertRect:aboutInner.bounds toView:cv];
+                      // Align Komet Mod row's exact top/left/width with the inner outline card
+                      CGRect alignedRowFrame = CGRectMake(innerInCV.origin.x, innerInCV.origin.y, innerInCV.size.width, rowH);
+                      if (!CGRectEqualToRect(row.frame, alignedRowFrame)) {
+                          row.frame = alignedRowFrame;
+                      }
+                      // Ensure aboutInner covers both rows completely
+                      CGFloat needInnerH = rowH + (aboutCell ? aboutCell.frame.size.height : rowH);
+                      if (aboutInner.frame.size.height < needInnerH - 1.0) {
+                          CGRect af2 = aboutInner.frame;
+                          af2.size.height = needInnerH;
+                          aboutInner.frame = af2;
+                      }
+                  }
                   if (row.superview == cv) {
                       NSUInteger idxRow = [cv.subviews indexOfObjectIdenticalTo:row];
                       NSUInteger idxOut = [cv.subviews indexOfObjectIdenticalTo:aboutOutline];
@@ -1095,14 +1120,24 @@ jobs:
                       }
                   }
               }
-              // Shift "О приложении" cell directly below Komet Mod inside the same card
-              UICollectionViewCell *aboutCell = [cv cellForItemAtIndexPath:aboutIP];
+              // Shift "О приложении" cell directly below Komet Mod inside the exact same card (flush, no gap!)
               if (aboutCell != nil) {
-                  CGFloat targetCellY = origCellY + shiftDelta;
+                  CGFloat targetCellY = CGRectGetMaxY(row.frame);
                   if (fabs(aboutCell.frame.origin.y - targetCellY) > 0.5) {
                       CGRect af = aboutCell.frame;
                       af.origin.y = targetCellY;
                       aboutCell.frame = af;
+                  }
+                  // If aboutCell has its own top corner radius, mask it to bottom corners only so the seam is invisible
+                  if (aboutCell.layer.cornerRadius > 0.0) {
+                      if (@available(iOS 11.0, *)) {
+                          aboutCell.layer.maskedCorners = kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
+                      }
+                  }
+                  if (aboutCell.contentView.layer.cornerRadius > 0.0) {
+                      if (@available(iOS 11.0, *)) {
+                          aboutCell.contentView.layer.maskedCorners = kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
+                      }
                   }
               }
 
