@@ -1,0 +1,434 @@
+name: Build KometYaqinMod.dylib (MAX Mod + Native Liquid Glass TabBar)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-komet-dylib:
+    name: Compile KometYaqinMod.dylib (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Compile KometYaqinMod.dylib
+        run: |
+          set -euxo pipefail
+
+          if ! command -v clang >/dev/null 2>&1 || ! command -v ld64.lld >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y clang lld llvm
+          fi
+
+          mkdir -p /tmp/sdks out
+          curl -fL "https://github.com/theos/sdks/releases/latest/download/iPhoneOS16.5.sdk.tar.xz" -o /tmp/sdk.tar.xz
+          tar -C /tmp/sdks -xJf /tmp/sdk.tar.xz
+          SDK_PATH="/tmp/sdks/iPhoneOS16.5.sdk"
+
+          curl -fL "https://github.com/ProcursusTeam/ldid/releases/latest/download/ldid_linux_x86_64" -o /tmp/ldid
+          chmod +x /tmp/ldid
+
+          cat > KometYaqinMod.m <<'EOF'
+          #import <Foundation/Foundation.h>
+          #import <UIKit/UIKit.h>
+          #import <CoreGraphics/CoreGraphics.h>
+          #import <objc/runtime.h>
+          #import <objc/message.h>
+
+          // =========================================================================
+          // Komet Mod Settings (persisted in NSUserDefaults)
+          // =========================================================================
+          static NSString * const kKometAntiDelete    = @"komet_yaqin_anti_delete";
+          static NSString * const kKometGhostTyping   = @"komet_yaqin_ghost_typing";
+          static NSString * const kKometGhostStories  = @"komet_yaqin_ghost_stories";
+          static NSString * const kKometAntiRead      = @"komet_yaqin_anti_read";
+          static NSString * const kKometLiquidTabBar  = @"komet_yaqin_liquid_tabbar";
+
+          static BOOL KometBool(NSString *key, BOOL defaultVal) {
+              NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+              if ([ud objectForKey:key] == nil) {
+                  return defaultVal;
+              }
+              return [ud boolForKey:key];
+          }
+
+          static void KometSetBool(NSString *key, BOOL val) {
+              NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+              [ud setBool:val forKey:key];
+              [ud synchronize];
+          }
+
+          // =========================================================================
+          // Komet Settings Menu Controller (Long-press on TabBar to open)
+          // =========================================================================
+          static UIViewController *KometTopVC(UIWindow *win) {
+              UIViewController *vc = win.rootViewController;
+              while (vc.presentedViewController != nil) {
+                  vc = vc.presentedViewController;
+              }
+              return vc;
+          }
+
+          @interface KometMenuHelper : NSObject
+          + (instancetype)shared;
+          - (void)handleTabBarLongPress:(UILongPressGestureRecognizer *)gr;
+          - (void)presentMenuFromWindow:(UIWindow *)win;
+          @end
+
+          @implementation KometMenuHelper
+
+          + (instancetype)shared {
+              static KometMenuHelper *inst = nil;
+              static dispatch_once_t onceToken;
+              dispatch_once(&onceToken, ^{
+                  inst = [[KometMenuHelper alloc] init];
+              });
+              return inst;
+          }
+
+          - (void)handleTabBarLongPress:(UILongPressGestureRecognizer *)gr {
+              if (gr.state != UIGestureRecognizerStateBegan) return;
+              UIWindow *win = gr.view.window;
+              if (win != nil) {
+                  [self presentMenuFromWindow:win];
+              }
+          }
+
+          - (void)presentMenuFromWindow:(UIWindow *)win {
+              UIViewController *host = KometTopVC(win);
+              if (host == nil || [host isKindOfClass:[UIAlertController class]]) return;
+
+              BOOL antiDel   = KometBool(kKometAntiDelete, YES);
+              BOOL ghostTyp  = KometBool(kKometGhostTyping, YES);
+              BOOL ghostStor = KometBool(kKometGhostStories, YES);
+              BOOL antiRead  = KometBool(kKometAntiRead, NO);
+              BOOL liquidBar = KometBool(kKometLiquidTabBar, YES);
+
+              UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"Komet Mod (MAX)"
+                                                                             message:@"\u0423\u0434\u0435\u0440\u0436\u0438\u0432\u0430\u0439\u0442\u0435 \u0442\u0430\u0431\u0431\u0430\u0440 \u0434\u043b\u044f \u043e\u0442\u043a\u0440\u044b\u0442\u0438\u044f \u044d\u0442\u043e\u0433\u043e \u043c\u0435\u043d\u044e"
+                                                                      preferredStyle:UIAlertControllerStyleAlert];
+
+              [sheet addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"%@ \u0421\u043e\u0445\u0440\u0430\u043d\u044f\u0442\u044c \u0443\u0434\u0430\u043b\u0451\u043d\u043d\u044b\u0435", antiDel ? @"\u2705" : @"\u2b1c"]
+                                                        style:UIAlertActionStyleDefault
+                                                      handler:^(UIAlertAction *a) {
+                  KometSetBool(kKometAntiDelete, !antiDel);
+              }]];
+
+              [sheet addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"%@ \u0421\u043a\u0440\u044b\u0442\u044c \u00ab\u043f\u0435\u0447\u0430\u0442\u0430\u0435\u0442...\u00bb", ghostTyp ? @"\u2705" : @"\u2b1c"]
+                                                        style:UIAlertActionStyleDefault
+                                                      handler:^(UIAlertAction *a) {
+                  KometSetBool(kKometGhostTyping, !ghostTyp);
+              }]];
+
+              [sheet addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"%@ \u0410\u043d\u043e\u043d\u0438\u043c\u043d\u044b\u0435 \u0438\u0441\u0442\u043e\u0440\u0438\u0438", ghostStor ? @"\u2705" : @"\u2b1c"]
+                                                        style:UIAlertActionStyleDefault
+                                                      handler:^(UIAlertAction *a) {
+                  KometSetBool(kKometGhostStories, !ghostStor);
+              }]];
+
+              [sheet addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"%@ \u041d\u0435 \u0447\u0438\u0442\u0430\u0442\u044c \u0441\u043e\u043e\u0431\u0449\u0435\u043d\u0438\u044f (Anti-Read)", antiRead ? @"\u2705" : @"\u2b1c"]
+                                                        style:UIAlertActionStyleDefault
+                                                      handler:^(UIAlertAction *a) {
+                  KometSetBool(kKometAntiRead, !antiRead);
+              }]];
+
+              [sheet addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"%@ Liquid Glass TabBar (\u043f\u0435\u0440\u0435\u0437\u0430\u043f\u0443\u0441\u043a)", liquidBar ? @"\u2705" : @"\u2b1c"]
+                                                        style:UIAlertActionStyleDefault
+                                                      handler:^(UIAlertAction *a) {
+                  KometSetBool(kKometLiquidTabBar, !liquidBar);
+              }]];
+
+              [sheet addAction:[UIAlertAction actionWithTitle:@"\u0417\u0430\u043a\u0440\u044b\u0442\u044c"
+                                                        style:UIAlertActionStyleCancel
+                                                      handler:nil]];
+
+              [host presentViewController:sheet animated:YES completion:nil];
+          }
+
+          @end
+
+          // =========================================================================
+          // 1. Anti-Delete Hooks (YAQINMessageDeleteListener)
+          // =========================================================================
+          static IMP gOrigMsgsDeleted = NULL;
+          static IMP gOrigCommentsDeleted = NULL;
+          static IMP gOrigDelayedDeleted = NULL;
+
+          static void Hook_MessagesDeleted(id self, SEL _cmd, id msgs, id chat) {
+              if (KometBool(kKometAntiDelete, YES)) {
+                  return;
+              }
+              ((void (*)(id, SEL, id, id))gOrigMsgsDeleted)(self, _cmd, msgs, chat);
+          }
+
+          static void Hook_CommentsDeleted(id self, SEL _cmd, id comments, id chat, id postId) {
+              if (KometBool(kKometAntiDelete, YES)) {
+                  return;
+              }
+              ((void (*)(id, SEL, id, id, id))gOrigCommentsDeleted)(self, _cmd, comments, chat, postId);
+          }
+
+          static void Hook_DelayedDeleted(id self, SEL _cmd, id msgs) {
+              if (KometBool(kKometAntiDelete, YES)) {
+                  return;
+              }
+              ((void (*)(id, SEL, id))gOrigDelayedDeleted)(self, _cmd, msgs);
+          }
+
+          // =========================================================================
+          // 2. Ghost Typing Hook (YAQINChatTypingSender)
+          // =========================================================================
+          static IMP gOrigStartTyping = NULL;
+
+          static void Hook_StartSendingTyping(id self, SEL _cmd, long long type, id chat, id key) {
+              if (KometBool(kKometGhostTyping, YES)) {
+                  return;
+              }
+              ((void (*)(id, SEL, long long, id, id))gOrigStartTyping)(self, _cmd, type, chat, key);
+          }
+
+          // =========================================================================
+          // 3. MAX Protocol Outgoing Packet Filter (YAQINPNWClient)
+          //    Opcodes from KometTeam/Komet opcode_map.dart:
+          //    50  = CHAT_MARK (Read Receipt)
+          //    65  = MSG_TYPING (Typing Indicator)
+          //    214 = STORIES_MARK (Story View Receipt)
+          // =========================================================================
+          static IMP gOrigSendCmdRetry = NULL;
+          static IMP gOrigSendCmdAck = NULL;
+
+          static BOOL KometShouldBlockOpcode(unsigned short opcode) {
+              if (opcode == 65 && KometBool(kKometGhostTyping, YES)) return YES;
+              if (opcode == 214 && KometBool(kKometGhostStories, YES)) return YES;
+              if (opcode == 50 && KometBool(kKometAntiRead, NO)) return YES;
+              return NO;
+          }
+
+          static unsigned int Hook_SendCommandRetry(id self, SEL _cmd, unsigned short opcode, id data, BOOL retry, id ack) {
+              if (KometShouldBlockOpcode(opcode)) {
+                  return 0;
+              }
+              return ((unsigned int (*)(id, SEL, unsigned short, id, BOOL, id))gOrigSendCmdRetry)(self, _cmd, opcode, data, retry, ack);
+          }
+
+          static unsigned int Hook_SendCommandAck(id self, SEL _cmd, unsigned short opcode, id data, id ack) {
+              if (KometShouldBlockOpcode(opcode)) {
+                  return 0;
+              }
+              return ((unsigned int (*)(id, SEL, unsigned short, id, id))gOrigSendCmdAck)(self, _cmd, opcode, data, ack);
+          }
+
+          // =========================================================================
+          // 4. Native iOS 26/27 Liquid Glass UITabBar Enabler
+          //    Hooks YAQINTabBarController & TabBarController (UITabBarController subclasses)
+          // =========================================================================
+          static const void *kKometTabBarSetupKey = &kKometTabBarSetupKey;
+
+          static void KometHideCustomTabBarsInView(UIView *root) {
+              if (root == nil) return;
+              for (UIView *sub in root.subviews) {
+                  NSString *cls = NSStringFromClass([sub class]);
+                  if (cls != nil && ([cls rangeOfString:@"YAQINTabBar"].location != NSNotFound ||
+                                     [cls rangeOfString:@"YAQINUIKit6TabBar"].location != NSNotFound ||
+                                     [cls rangeOfString:@"TabBarControl"].location != NSNotFound)) {
+                      sub.hidden = YES;
+                      sub.alpha = 0.0;
+                      sub.userInteractionEnabled = NO;
+                  }
+              }
+          }
+
+          static UIImage *KometFallbackSymbolForIndex(NSUInteger idx, NSUInteger total, NSString *title) {
+              NSString *t = title ? [title lowercaseString] : @"";
+              NSString *sym = nil;
+              if ([t rangeOfString:@"\u0447\u0430\u0442"].location != NSNotFound || [t rangeOfString:@"chat"].location != NSNotFound) {
+                  sym = @"message.fill";
+              } else if ([t rangeOfString:@"\u043a\u043e\u043d\u0442\u0430\u043a\u0442"].location != NSNotFound || [t rangeOfString:@"contact"].location != NSNotFound) {
+                  sym = @"person.2.fill";
+              } else if ([t rangeOfString:@"\u0437\u0432\u043e\u043d"].location != NSNotFound || [t rangeOfString:@"call"].location != NSNotFound) {
+                  sym = @"phone.fill";
+              } else if ([t rangeOfString:@"\u043d\u0430\u0441\u0442\u0440"].location != NSNotFound || [t rangeOfString:@"\u043f\u0440\u043e\u0444"].location != NSNotFound || [t rangeOfString:@"setting"].location != NSNotFound || [t rangeOfString:@"profile"].location != NSNotFound) {
+                  sym = @"gearshape.fill";
+              } else {
+                  NSArray *defaults = @[@"person.2.fill", @"phone.fill", @"message.fill", @"gearshape.fill", @"sparkles"];
+                  sym = defaults[idx % defaults.count];
+              }
+              return [UIImage systemImageNamed:sym];
+          }
+
+          static void KometApplyNativeLiquidGlassTabBar(UITabBarController *tbc) {
+              if (![tbc isKindOfClass:[UITabBarController class]]) return;
+              if (!KometBool(kKometLiquidTabBar, YES)) return;
+
+              KometHideCustomTabBarsInView(tbc.view);
+
+              UITabBar *tb = tbc.tabBar;
+              if (tb != nil) {
+                  tb.backgroundImage = nil;
+                  tb.shadowImage = nil;
+                  tb.backgroundColor = [UIColor clearColor];
+                  tb.barTintColor = nil;
+                  tb.translucent = YES;
+                  if ([tb respondsToSelector:@selector(setStandardAppearance:)]) {
+                      UITabBarAppearance *app = [[[UITabBarAppearance alloc] init] autorelease];
+                      [app configureWithDefaultBackground];
+                      tb.standardAppearance = app;
+                      if ([tb respondsToSelector:@selector(setScrollEdgeAppearance:)]) {
+                          tb.scrollEdgeAppearance = nil;
+                      }
+                  }
+                  [tbc.view bringSubviewToFront:tb];
+
+                  if (objc_getAssociatedObject(tb, kKometTabBarSetupKey) == nil) {
+                      objc_setAssociatedObject(tb, kKometTabBarSetupKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                      UILongPressGestureRecognizer *lp = [[[UILongPressGestureRecognizer alloc] initWithTarget:[KometMenuHelper shared]
+                                                                                                        action:@selector(handleTabBarLongPress:)] autorelease];
+                      lp.minimumPressDuration = 0.6;
+                      [tb addGestureRecognizer:lp];
+                  }
+              }
+
+              NSArray<UIViewController *> *vcs = tbc.viewControllers;
+              for (NSUInteger i = 0; i < vcs.count; i++) {
+                  UIViewController *vc = vcs[i];
+                  UITabBarItem *item = vc.tabBarItem;
+                  if (item.image == nil) {
+                      NSString *title = item.title ?: vc.title;
+                      UIImage *img = KometFallbackSymbolForIndex(i, vcs.count, title);
+                      if (img != nil) {
+                          item.image = img;
+                          item.selectedImage = img;
+                      }
+                  }
+              }
+          }
+
+          static IMP gOrigSetCustomHidden_YAQIN = NULL;
+          static IMP gOrigSetCustomHidden_Base  = NULL;
+          static IMP gOrigViewDidAppear_YAQIN   = NULL;
+          static IMP gOrigViewDidAppear_Base    = NULL;
+          static IMP gOrigLayout_YAQIN          = NULL;
+          static IMP gOrigLayout_Base           = NULL;
+
+          static void Hook_SetCustomTabBarHidden_YAQIN(id self, SEL _cmd, BOOL hidden) {
+              if (KometBool(kKometLiquidTabBar, YES) && [self isKindOfClass:[UITabBarController class]]) {
+                  ((void (*)(id, SEL, BOOL))gOrigSetCustomHidden_YAQIN)(self, _cmd, YES);
+                  UITabBarController *tbc = (UITabBarController *)self;
+                  tbc.tabBar.hidden = hidden;
+                  tbc.tabBar.alpha = hidden ? 0.0 : 1.0;
+                  tbc.tabBar.userInteractionEnabled = !hidden;
+                  KometHideCustomTabBarsInView(tbc.view);
+                  if (!hidden) {
+                      KometApplyNativeLiquidGlassTabBar(tbc);
+                  }
+                  return;
+              }
+              ((void (*)(id, SEL, BOOL))gOrigSetCustomHidden_YAQIN)(self, _cmd, hidden);
+          }
+
+          static void Hook_SetCustomTabBarHidden_Base(id self, SEL _cmd, BOOL hidden) {
+              if (KometBool(kKometLiquidTabBar, YES) && [self isKindOfClass:[UITabBarController class]]) {
+                  ((void (*)(id, SEL, BOOL))gOrigSetCustomHidden_Base)(self, _cmd, YES);
+                  UITabBarController *tbc = (UITabBarController *)self;
+                  tbc.tabBar.hidden = hidden;
+                  tbc.tabBar.alpha = hidden ? 0.0 : 1.0;
+                  tbc.tabBar.userInteractionEnabled = !hidden;
+                  KometHideCustomTabBarsInView(tbc.view);
+                  if (!hidden) {
+                      KometApplyNativeLiquidGlassTabBar(tbc);
+                  }
+                  return;
+              }
+              ((void (*)(id, SEL, BOOL))gOrigSetCustomHidden_Base)(self, _cmd, hidden);
+          }
+
+          static void Hook_ViewDidAppear_YAQIN(id self, SEL _cmd, BOOL animated) {
+              ((void (*)(id, SEL, BOOL))gOrigViewDidAppear_YAQIN)(self, _cmd, animated);
+              if ([self isKindOfClass:[UITabBarController class]]) {
+                  KometApplyNativeLiquidGlassTabBar((UITabBarController *)self);
+              }
+          }
+
+          static void Hook_ViewDidAppear_Base(id self, SEL _cmd, BOOL animated) {
+              ((void (*)(id, SEL, BOOL))gOrigViewDidAppear_Base)(self, _cmd, animated);
+              if ([self isKindOfClass:[UITabBarController class]]) {
+                  KometApplyNativeLiquidGlassTabBar((UITabBarController *)self);
+              }
+          }
+
+          static void Hook_Layout_YAQIN(id self, SEL _cmd) {
+              ((void (*)(id, SEL))gOrigLayout_YAQIN)(self, _cmd);
+              if (KometBool(kKometLiquidTabBar, YES) && [self isKindOfClass:[UITabBarController class]]) {
+                  KometHideCustomTabBarsInView(((UITabBarController *)self).view);
+              }
+          }
+
+          static void Hook_Layout_Base(id self, SEL _cmd) {
+              ((void (*)(id, SEL))gOrigLayout_Base)(self, _cmd);
+              if (KometBool(kKometLiquidTabBar, YES) && [self isKindOfClass:[UITabBarController class]]) {
+                  KometHideCustomTabBarsInView(((UITabBarController *)self).view);
+              }
+          }
+
+          static void KometHookMethod(const char *clsName, const char *selName, IMP newImp, IMP *origOut) {
+              Class cls = objc_getClass(clsName);
+              if (cls == Nil) return;
+              SEL sel = sel_registerName(selName);
+              Method m = class_getInstanceMethod(cls, sel);
+              if (m == NULL) return;
+              *origOut = method_setImplementation(m, newImp);
+          }
+
+          __attribute__((constructor))
+          static void KometYaqinModInit(void) {
+              NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+
+              // 1. Anti-Delete
+              KometHookMethod("YAQINMessageDeleteListener", "_messagesDeleted:inChat:", (IMP)Hook_MessagesDeleted, &gOrigMsgsDeleted);
+              KometHookMethod("YAQINMessageDeleteListener", "_commentsDeleted:inChat:postId:", (IMP)Hook_CommentsDeleted, &gOrigCommentsDeleted);
+              KometHookMethod("YAQINMessageDeleteListener", "_delayedMessagesDeleted:", (IMP)Hook_DelayedDeleted, &gOrigDelayedDeleted);
+
+              // 2. Ghost Typing
+              KometHookMethod("YAQINChatTypingSender", "startSendingTypingWithType:inChat:key:", (IMP)Hook_StartSendingTyping, &gOrigStartTyping);
+
+              // 3. MAX Protocol Filter (Anti-Read / Ghost Typing / Ghost Stories)
+              KometHookMethod("YAQINPNWClient", "sendCommand:withData:retry:ack:", (IMP)Hook_SendCommandRetry, &gOrigSendCmdRetry);
+              KometHookMethod("YAQINPNWClient", "sendCommand:withData:ack:", (IMP)Hook_SendCommandAck, &gOrigSendCmdAck);
+
+              // 4. Native Liquid Glass TabBar
+              KometHookMethod("_TtC10YAQINUIKit21YAQINTabBarController", "setCustomTabBarHidden:", (IMP)Hook_SetCustomTabBarHidden_YAQIN, &gOrigSetCustomHidden_YAQIN);
+              KometHookMethod("_TtC10YAQINUIKit21YAQINTabBarController", "viewDidAppear:", (IMP)Hook_ViewDidAppear_YAQIN, &gOrigViewDidAppear_YAQIN);
+              KometHookMethod("_TtC10YAQINUIKit21YAQINTabBarController", "viewWillLayoutSubviews", (IMP)Hook_Layout_YAQIN, &gOrigLayout_YAQIN);
+
+              KometHookMethod("_TtC10YAQINUIKit16TabBarController", "setCustomTabBarHidden:", (IMP)Hook_SetCustomTabBarHidden_Base, &gOrigSetCustomHidden_Base);
+              KometHookMethod("_TtC10YAQINUIKit16TabBarController", "viewDidAppear:", (IMP)Hook_ViewDidAppear_Base, &gOrigViewDidAppear_Base);
+              KometHookMethod("_TtC10YAQINUIKit16TabBarController", "viewDidLayoutSubviews", (IMP)Hook_Layout_Base, &gOrigLayout_Base);
+
+              [pool drain];
+          }
+          EOF
+
+          clang \
+            --target=arm64-apple-ios15.0 \
+            -isysroot "$SDK_PATH" \
+            -fuse-ld=lld \
+            -nodefaultlibs \
+            -dynamiclib \
+            -Wl,-install_name,@rpath/KometYaqinMod.dylib \
+            -framework Foundation \
+            -framework UIKit \
+            -framework CoreGraphics \
+            -lobjc \
+            -lSystem \
+            KometYaqinMod.m \
+            -o out/KometYaqinMod.dylib
+
+          /tmp/ldid -S out/KometYaqinMod.dylib
+          ls -lh out/KometYaqinMod.dylib
+
+      - name: Upload KometYaqinMod.dylib
+        uses: actions/upload-artifact@v4
+        with:
+          name: KometYaqinMod-dylib
+          path: out/KometYaqinMod.dylib
+          if-no-files-found: error
+          compression-level: 0
