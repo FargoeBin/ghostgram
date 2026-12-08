@@ -1103,6 +1103,48 @@ jobs:
               return nil;
           }
 
+          static void KometRecolorLayerTree(CALayer *layer, CGColorRef color, int depth) {
+              if (layer == nil || color == NULL || depth > 8) return;
+              if ([layer isKindOfClass:[CAShapeLayer class]]) {
+                  CAShapeLayer *sl = (CAShapeLayer *)layer;
+                  if (sl.fillColor != NULL && CGColorGetAlpha(sl.fillColor) > 0.01) {
+                      sl.fillColor = color;
+                  }
+                  if (sl.strokeColor != NULL && CGColorGetAlpha(sl.strokeColor) > 0.01) {
+                      sl.strokeColor = color;
+                  }
+              }
+              for (CALayer *sub in layer.sublayers) {
+                  KometRecolorLayerTree(sub, color, depth + 1);
+              }
+          }
+
+          static void KometTintAnimationView(UIView *animView, UIColor *targetColor) {
+              if (animView == nil || targetColor == nil) return;
+              animView.tintColor = targetColor;
+              if ([animView respondsToSelector:@selector(setAttachmentTintColor:)]) {
+                  [animView performSelector:@selector(setAttachmentTintColor:) withObject:targetColor];
+              }
+              for (UIView *sub in animView.subviews) {
+                  sub.tintColor = targetColor;
+                  if ([sub respondsToSelector:@selector(setAttachmentTintColor:)]) {
+                      [sub performSelector:@selector(setAttachmentTintColor:) withObject:targetColor];
+                  }
+              }
+              KometRecolorLayerTree(animView.layer, targetColor.CGColor, 0);
+          }
+
+          static void KometAlignAnimationViewToIcon(UIView *animView, UIImageView *icon) {
+              if (animView == nil || icon == nil) return;
+              animView.contentMode = UIViewContentModeScaleAspectFit;
+              CGSize imgSz = icon.image ? icon.image.size : icon.bounds.size;
+              CGFloat side = MAX(imgSz.width, imgSz.height);
+              if (side < 22.0) side = 24.0;
+              if (side > 32.0) side = 30.0;
+              animView.bounds = CGRectMake(0.0, 0.0, side, side);
+              animView.center = icon.center;
+          }
+
           static void KometAnimateLiquidGlassTabIcon(UITabBarController *tbc, NSUInteger idx) {
               if (![tbc isKindOfClass:[UITabBarController class]]) return;
               if (!KometBool(kKometLiquidTabBar, YES)) return;
@@ -1124,20 +1166,44 @@ jobs:
               KometCollectTabIconImageViews(tb, tb, icons, 0);
               if (icons.count == 0) return;
 
-              CGFloat tabW = tb.bounds.size.width / (CGFloat)vcs.count;
-              CGFloat targetX = ((CGFloat)idx + 0.5) * tabW;
+              // Sort icons left-to-right by their X center in UITabBar for exact index mapping
+              // (avoids Liquid Glass horizontal inset drift!)
+              [icons sortUsingComparator:^NSComparisonResult(UIImageView *a, UIImageView *b) {
+                  CGFloat ax = CGRectGetMidX([a convertRect:a.bounds toView:tb]);
+                  CGFloat bx = CGRectGetMidX([b convertRect:b.bounds toView:tb]);
+                  if (ax < bx) return NSOrderedAscending;
+                  if (ax > bx) return NSOrderedDescending;
+                  return NSOrderedSame;
+              }];
 
-              UIImageView *bestIcon = nil;
-              CGFloat bestDist = 1e9;
+              // Deduplicate stacked/overlapping icons per tab slot (within 18pt X)
+              NSMutableArray<UIImageView *> *slotIcons = [NSMutableArray array];
+              CGFloat lastX = -1000.0;
               for (UIImageView *iv in icons) {
-                  CGRect r = [iv convertRect:iv.bounds toView:tb];
-                  CGFloat dist = fabs(CGRectGetMidX(r) - targetX);
-                  if (dist < bestDist) {
-                      bestDist = dist;
-                      bestIcon = iv;
+                  CGFloat cx = CGRectGetMidX([iv convertRect:iv.bounds toView:tb]);
+                  if (fabs(cx - lastX) > 18.0) {
+                      [slotIcons addObject:iv];
+                      lastX = cx;
                   }
               }
-              if (bestIcon == nil || bestDist > tabW * 0.75 || bestIcon.superview == nil) return;
+
+              UIImageView *bestIcon = nil;
+              if (slotIcons.count == vcs.count && idx < slotIcons.count) {
+                  bestIcon = slotIcons[idx];
+              } else {
+                  CGFloat tabW = tb.bounds.size.width / (CGFloat)vcs.count;
+                  CGFloat targetX = ((CGFloat)idx + 0.5) * tabW;
+                  CGFloat bestDist = 1e9;
+                  for (UIImageView *iv in icons) {
+                      CGRect r = [iv convertRect:iv.bounds toView:tb];
+                      CGFloat dist = fabs(CGRectGetMidX(r) - targetX);
+                      if (dist < bestDist) {
+                          bestDist = dist;
+                          bestIcon = iv;
+                      }
+                  }
+              }
+              if (bestIcon == nil || bestIcon.superview == nil) return;
 
               // Locate Yaqin's REAL Lottie animationView inside YAQINTabBarControl
               UIView *animView = KometFindRealLottieAnimationView(ctrl, 0);
@@ -1150,6 +1216,7 @@ jobs:
 
               UIView *origParent = animView.superview ?: ctrl;
               UIView *targetSuper = bestIcon.superview;
+              UIColor *targetColor = tb.tintColor ?: bestIcon.tintColor ?: [UIColor systemBlueColor];
 
               gOverlayAnimView = [animView retain];
               gOverlayOrigParent = [origParent retain];
@@ -1157,11 +1224,11 @@ jobs:
 
               animView.translatesAutoresizingMaskIntoConstraints = YES;
               [targetSuper addSubview:animView];
-              animView.frame = bestIcon.frame;
+              KometAlignAnimationViewToIcon(animView, bestIcon);
               animView.hidden = NO;
               animView.alpha = 1.0;
               animView.userInteractionEnabled = NO;
-              animView.tintColor = bestIcon.tintColor;
+              KometTintAnimationView(animView, targetColor);
               [targetSuper bringSubviewToFront:animView];
               bestIcon.alpha = 0.0;
 
@@ -1175,12 +1242,19 @@ jobs:
                   ((void (*)(id, SEL, BOOL))objc_msgSend)(animView, @selector(setShouldPlay:), YES);
               }
 
-              // Re-ensure frame & visibility right after ctrl.selected = YES
-              animView.frame = bestIcon.frame;
+              // Re-align & re-tint immediately + on next frame after Lottie/LiquidGlass layout settles
+              KometAlignAnimationViewToIcon(animView, bestIcon);
+              KometTintAnimationView(animView, targetColor);
               animView.hidden = NO;
               animView.alpha = 1.0;
 
               NSUInteger gen = ++gOverlayAnimGen;
+              dispatch_async(dispatch_get_main_queue(), ^{
+                  if (gOverlayAnimGen == gen && gOverlayAnimView == animView && gOverlayHiddenIcon == bestIcon) {
+                      KometAlignAnimationViewToIcon(animView, bestIcon);
+                      KometTintAnimationView(animView, targetColor);
+                  }
+              });
               dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.90 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                   if (gOverlayAnimGen == gen) {
                       KometRestoreTabBarAnimationOverlay();
@@ -1541,8 +1615,7 @@ jobs:
           gh release create "$TAG" out/Max_Yaqin_1.3.0_Komet_LiquidGlass.ipa out/KometYaqinMod.dylib \
             --repo "${GITHUB_REPOSITORY}" \
             --title "Max Yaqin 1.3.0 + Komet Mod + Native Liquid Glass (v${GITHUB_RUN_NUMBER})" \
-            --notes "KometYaqinMod v8 (v3 stable baseline + Real TabBar Lottie Animations + No Vibration + Chats Badge Fix):
-          - Removed tab switch vibration (UIImpactFeedbackGenerator)
-          - Ported Yaqin's REAL Lottie animationView directly from YAQINTabBarControl/TabBarControl into the native Liquid Glass UITabBar on tab selection
-          - Chats tab unread counter badge fix via YAQINUnreadBadgeController + UITabBarItem.setBadgeValue:
-          - All v3 features intact (persistent deleted messages with alpha + trash icon, edit history, Komet settings menu, Ghost Mode, Anti-Read, Ghost Stories, notifications untouched)"
+            --notes "KometYaqinMod v9 (v3 stable baseline + Aligned & Color-Matched Real TabBar Lottie Animations + Chats Badge Fix):
+          - Fixed horizontal alignment of real Lottie animationView inside Liquid Glass UITabBar (square bounds centered directly on icon.center + left-to-right slot matching + post-layout re-center)
+          - Fixed Lottie animation color to match selected Liquid Glass tab tintColor (setAttachmentTintColor: + tintColor + CAShapeLayer fillColor/strokeColor)
+          - No tab switch vibration, Chats unread badge fix, all v3 Komet features & notifications intact"
