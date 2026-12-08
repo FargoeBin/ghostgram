@@ -546,7 +546,7 @@ jobs:
               return nil;
           }
 
-          static UIColor *KometFindCardBgColor(UIView *cell, CGFloat *outCornerRadius) {
+          static UIColor *KometFindCardBgColor(UICollectionViewCell *cell, CGFloat *outCornerRadius) {
               if (cell == nil) return nil;
               NSArray *candidates = @[cell, cell.contentView];
               NSMutableArray *all = [NSMutableArray arrayWithArray:candidates];
