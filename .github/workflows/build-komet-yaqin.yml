@@ -386,6 +386,23 @@ jobs:
           }
 
           - (void)openKometSettings:(id)sender {
+              // Prefer pushing onto the Settings UINavigationController (exact native slide-in like "Безопасность")
+              if ([sender isKindOfClass:[UIView class]]) {
+                  UIResponder *resp = ((UIView *)sender).nextResponder;
+                  while (resp != nil) {
+                      if ([resp isKindOfClass:[UIViewController class]]) {
+                          UIViewController *vc = (UIViewController *)resp;
+                          if (vc.navigationController != nil) {
+                              KometSettingsViewController *kvc = [[[KometSettingsViewController alloc] init] autorelease];
+                              kvc.hidesBottomBarWhenPushed = YES;
+                              [vc.navigationController pushViewController:kvc animated:YES];
+                              return;
+                          }
+                      }
+                      resp = resp.nextResponder;
+                  }
+              }
+
               UIWindow *win = nil;
               UIApplication *app = [UIApplication sharedApplication];
               if ([app respondsToSelector:@selector(connectedScenes)]) {
@@ -415,63 +432,272 @@ jobs:
           @end
 
           // ============================================================================
-          // 2. Inject Komet Mod Button Directly Inside _TtC10SettingsUI18SettingsHeaderView
-          //    + Owning UIViewController's Navigation Bar
+          // 2. Native "Komet Mod" Settings Row Right Above "О приложении"
           // ============================================================================
 
-          static void KometAttachButtonToSettingsHeader(UIView *headerView) {
-              if (headerView == nil) return;
-              UIButton *btn = (UIButton *)[headerView viewWithTag:kKometHeaderBtnTag];
-              if (btn == nil) {
-                  btn = [UIButton buttonWithType:UIButtonTypeSystem];
-                  btn.tag = kKometHeaderBtnTag;
-                  [btn setTitle:@" Komet Mod" forState:UIControlStateNormal];
-                  UIImage *img = [UIImage systemImageNamed:@"sparkles"];
-                  if (img) [btn setImage:img forState:UIControlStateNormal];
-                  btn.titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
-                  btn.backgroundColor = [[UIColor systemBlueColor] colorWithAlphaComponent:0.15];
-                  btn.tintColor = [UIColor systemBlueColor];
-                  btn.layer.cornerRadius = 15.0;
-                  btn.clipsToBounds = YES;
-                  btn.contentEdgeInsets = UIEdgeInsetsMake(5.0, 10.0, 5.0, 10.0);
-                  [btn addTarget:[KometMenuLauncher shared] action:@selector(openKometSettings:) forControlEvents:UIControlEventTouchUpInside];
-                  [headerView addSubview:btn];
+          static const NSInteger kKometSettingsRowTag      = 0x4B4D7372;
+          static const void     *kKometOrigYKey            = &kKometOrigYKey;
+          static const void     *kKometShiftedYKey         = &kKometShiftedYKey;
+          static const void     *kKometInsetAddedKey       = &kKometInsetAddedKey;
+          static __unsafe_unretained UICollectionView *gSettingsCollectionView = nil;
+          static IMP gOrigCVLayoutSubviews = NULL;
+
+          @interface KometSettingsRowView : UIControl
+          @property (nonatomic, retain) UIImageView *iconView;
+          @property (nonatomic, retain) UILabel *titleLabel;
+          @property (nonatomic, retain) UIImageView *chevronView;
+          @property (nonatomic, retain) UIColor *normalBgColor;
+          @property (nonatomic, assign) CGFloat iconLeadingX;
+          @property (nonatomic, assign) CGFloat iconSize;
+          @property (nonatomic, assign) CGFloat titleLeadingX;
+          @end
+
+          @implementation KometSettingsRowView
+
+          - (instancetype)initWithFrame:(CGRect)frame {
+              self = [super initWithFrame:frame];
+              if (self) {
+                  self.tag = kKometSettingsRowTag;
+                  self.clipsToBounds = YES;
+                  self.layer.cornerRadius = 14.0;
+                  if (@available(iOS 13.0, *)) {
+                      self.layer.cornerCurve = kCACornerCurveContinuous;
+                  }
+                  self.iconLeadingX = 16.0;
+                  self.iconSize = 24.0;
+                  self.titleLeadingX = 52.0;
+
+                  UIImage *spark = [UIImage systemImageNamed:@"sparkles"];
+                  self.iconView = [[[UIImageView alloc] initWithImage:spark] autorelease];
+                  self.iconView.contentMode = UIViewContentModeScaleAspectFit;
+                  self.iconView.tintColor = [UIColor systemBlueColor];
+                  [self addSubview:self.iconView];
+
+                  self.titleLabel = [[[UILabel alloc] init] autorelease];
+                  self.titleLabel.text = @"Komet Mod";
+                  self.titleLabel.font = [UIFont systemFontOfSize:17.0 weight:UIFontWeightRegular];
+                  self.titleLabel.textColor = [UIColor labelColor];
+                  [self addSubview:self.titleLabel];
+
+                  UIImageSymbolConfiguration *chevCfg = [UIImageSymbolConfiguration configurationWithPointSize:13.0 weight:UIImageSymbolWeightSemibold];
+                  UIImage *chev = [UIImage systemImageNamed:@"chevron.right" withConfiguration:chevCfg];
+                  self.chevronView = [[[UIImageView alloc] initWithImage:chev] autorelease];
+                  self.chevronView.contentMode = UIViewContentModeScaleAspectFit;
+                  self.chevronView.tintColor = [UIColor tertiaryLabelColor];
+                  [self addSubview:self.chevronView];
+
+                  [self addTarget:[KometMenuLauncher shared] action:@selector(openKometSettings:) forControlEvents:UIControlEventTouchUpInside];
               }
-              CGFloat w = headerView.bounds.size.width;
-              if (w > 140.0) {
-                  [btn sizeToFit];
-                  CGFloat bw = MAX(btn.bounds.size.width + 8.0, 114.0);
-                  CGFloat bh = 30.0;
-                  btn.frame = CGRectMake(w - bw - 14.0, 8.0, bw, bh);
-                  [headerView bringSubviewToFront:btn];
+              return self;
+          }
+
+          - (void)dealloc {
+              [_iconView release];
+              [_titleLabel release];
+              [_chevronView release];
+              [_normalBgColor release];
+              [super dealloc];
+          }
+
+          - (void)setHighlighted:(BOOL)highlighted {
+              [super setHighlighted:highlighted];
+              UIColor *base = self.normalBgColor ?: [UIColor secondarySystemGroupedBackgroundColor];
+              self.backgroundColor = highlighted ? [UIColor systemFillColor] : base;
+          }
+
+          - (void)layoutSubviews {
+              [super layoutSubviews];
+              CGFloat w = self.bounds.size.width;
+              CGFloat h = self.bounds.size.height;
+              self.iconView.frame = CGRectMake(self.iconLeadingX, (h - self.iconSize) * 0.5, self.iconSize, self.iconSize);
+              CGFloat chevW = 10.0, chevH = 14.0;
+              self.chevronView.frame = CGRectMake(w - 16.0 - chevW, (h - chevH) * 0.5, chevW, chevH);
+              self.titleLabel.frame = CGRectMake(self.titleLeadingX, 0.0, w - self.titleLeadingX - 36.0, h);
+          }
+
+          @end
+
+          static UILabel *KometFindLabelInView(UIView *view, int depth) {
+              if (view == nil || depth > 6) return nil;
+              if ([view isKindOfClass:[UILabel class]]) {
+                  UILabel *l = (UILabel *)view;
+                  if (l.text.length > 0) return l;
+              }
+              for (UIView *sub in view.subviews) {
+                  UILabel *found = KometFindLabelInView(sub, depth + 1);
+                  if (found != nil) return found;
+              }
+              return nil;
+          }
+
+          static UIImageView *KometFindLeadingIconInView(UIView *view, UIView *cell, int depth) {
+              if (view == nil || depth > 6) return nil;
+              if ([view isKindOfClass:[UIImageView class]]) {
+                  UIImageView *iv = (UIImageView *)view;
+                  CGRect r = [iv convertRect:iv.bounds toView:cell];
+                  if (r.origin.x < 40.0 && r.size.width >= 16.0 && r.size.width <= 38.0 && r.size.height >= 16.0) {
+                      return iv;
+                  }
+              }
+              for (UIView *sub in view.subviews) {
+                  UIImageView *found = KometFindLeadingIconInView(sub, cell, depth + 1);
+                  if (found != nil) return found;
+              }
+              return nil;
+          }
+
+          static UIColor *KometFindCardBgColor(UIView *cell, CGFloat *outCornerRadius) {
+              if (cell == nil) return nil;
+              NSArray *candidates = @[cell, cell.contentView];
+              NSMutableArray *all = [NSMutableArray arrayWithArray:candidates];
+              for (UIView *sub in cell.contentView.subviews) [all addObject:sub];
+              for (UIView *v in all) {
+                  UIColor *bg = v.backgroundColor;
+                  if (bg != nil && ![bg isEqual:[UIColor clearColor]] && CGColorGetAlpha(bg.CGColor) > 0.1) {
+                      if (outCornerRadius && v.layer.cornerRadius > 0.0) {
+                          *outCornerRadius = v.layer.cornerRadius;
+                      }
+                      return bg;
+                  }
+              }
+              return [UIColor secondarySystemGroupedBackgroundColor];
+          }
+
+          static void KometLayoutNativeSettingsRowInCV(UICollectionView *cv) {
+              if (cv == nil || cv.window == nil) return;
+
+              UICollectionViewCell *aboutCell = nil;
+              UICollectionViewCell *styleCell = nil;
+
+              for (UICollectionViewCell *cell in cv.visibleCells) {
+                  UILabel *lbl = KometFindLabelInView(cell.contentView, 0);
+                  if (lbl == nil) continue;
+                  NSString *low = [lbl.text lowercaseString];
+                  if ([low rangeOfString:@"\u043e \u043f\u0440\u0438\u043b\u043e\u0436\u0435\u043d\u0438\u0438"].location != NSNotFound ||
+                      [low rangeOfString:@"about"].location != NSNotFound) {
+                      aboutCell = cell;
+                  }
+                  if ([low rangeOfString:@"\u0431\u0435\u0437\u043e\u043f\u0430\u0441\u043d\u043e\u0441\u0442"].location != NSNotFound ||
+                      [low rangeOfString:@"security"].location != NSNotFound ||
+                      [low rangeOfString:@"\u043f\u0440\u0438\u0432\u0430\u0442\u043d\u043e\u0441\u0442"].location != NSNotFound) {
+                      styleCell = cell;
+                  }
+              }
+              if (aboutCell == nil) return;
+              if (styleCell == nil) styleCell = aboutCell;
+
+              // Determine aboutCell's true unshifted Y
+              CGFloat curY = aboutCell.frame.origin.y;
+              NSNumber *savedOrigY = objc_getAssociatedObject(aboutCell, kKometOrigYKey);
+              NSNumber *savedShiftedY = objc_getAssociatedObject(aboutCell, kKometShiftedYKey);
+              CGFloat origY = curY;
+              if (savedOrigY != nil && savedShiftedY != nil && fabs(curY - [savedShiftedY doubleValue]) < 1.5) {
+                  origY = [savedOrigY doubleValue];
+              } else {
+                  origY = curY;
+                  objc_setAssociatedObject(aboutCell, kKometOrigYKey, @(origY), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
               }
 
-              // Also inject into owning UIViewController's navigationItem once mounted
-              UIResponder *resp = headerView.nextResponder;
-              while (resp != nil) {
-                  if ([resp isKindOfClass:[UIViewController class]]) {
-                      UIViewController *vc = (UIViewController *)resp;
-                      if (objc_getAssociatedObject(vc, kKometNavBtnInjectedKey) == nil) {
-                          objc_setAssociatedObject(vc, kKometNavBtnInjectedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                          UIImage *spark = [UIImage systemImageNamed:@"sparkles"];
-                          UIBarButtonItem *barBtn = [[[UIBarButtonItem alloc]
-                              initWithImage:spark
-                                      style:UIBarButtonItemStylePlain
-                                     target:[KometMenuLauncher shared]
-                                     action:@selector(openKometSettings:)] autorelease];
-                          barBtn.accessibilityLabel = @"Komet Mod";
-                          NSArray *existing = vc.navigationItem.rightBarButtonItems;
-                          if (existing.count > 0) {
-                              NSMutableArray *arr = [NSMutableArray arrayWithArray:existing];
-                              [arr addObject:barBtn];
-                              vc.navigationItem.rightBarButtonItems = arr;
-                          } else {
-                              vc.navigationItem.rightBarButtonItem = barBtn;
-                          }
+              CGFloat rowH = aboutCell.frame.size.height;
+              if (rowH < 44.0) rowH = 52.0;
+              CGFloat gap = 12.0;
+              CGFloat shiftDelta = rowH + gap;
+              CGFloat targetAboutY = origY + shiftDelta;
+
+              // Create or update our native Komet Mod row right at origY (above "О приложении")
+              KometSettingsRowView *row = (KometSettingsRowView *)[cv viewWithTag:kKometSettingsRowTag];
+              if (row == nil || ![row isKindOfClass:[KometSettingsRowView class]]) {
+                  row = [[[KometSettingsRowView alloc] initWithFrame:CGRectZero] autorelease];
+                  [cv addSubview:row];
+              }
+
+              // Mirror exact styling from native Settings cell (e.g. "Безопасность" / "О приложении")
+              CGFloat cr = 14.0;
+              UIColor *cardBg = KometFindCardBgColor(styleCell, &cr);
+              row.normalBgColor = cardBg;
+              if (!row.highlighted) row.backgroundColor = cardBg;
+              if (fabs(row.layer.cornerRadius - cr) > 0.5) row.layer.cornerRadius = cr;
+
+              UILabel *refLabel = KometFindLabelInView(styleCell.contentView, 0);
+              if (refLabel != nil) {
+                  row.titleLabel.font = refLabel.font;
+                  row.titleLabel.textColor = refLabel.textColor;
+                  CGRect lr = [refLabel convertRect:refLabel.bounds toView:styleCell];
+                  if (lr.origin.x > 20.0 && lr.origin.x < 90.0) {
+                      row.titleLeadingX = lr.origin.x;
+                  }
+              }
+              UIImageView *refIcon = KometFindLeadingIconInView(styleCell.contentView, styleCell, 0);
+              if (refIcon != nil) {
+                  CGRect ir = [refIcon convertRect:refIcon.bounds toView:styleCell];
+                  row.iconLeadingX = ir.origin.x;
+                  row.iconSize = MAX(ir.size.width, ir.size.height);
+                  if (refIcon.tintColor != nil) row.iconView.tintColor = refIcon.tintColor;
+              }
+
+              CGRect rowFrame = CGRectMake(aboutCell.frame.origin.x, origY, aboutCell.frame.size.width, rowH);
+              if (!CGRectEqualToRect(row.frame, rowFrame)) {
+                  row.frame = rowFrame;
+              }
+              row.hidden = NO;
+
+              // Shift "О приложении" down below Komet Mod
+              if (fabs(aboutCell.frame.origin.y - targetAboutY) > 0.5) {
+                  CGRect af = aboutCell.frame;
+                  af.origin.y = targetAboutY;
+                  aboutCell.frame = af;
+                  objc_setAssociatedObject(aboutCell, kKometShiftedYKey, @(targetAboutY), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+              }
+
+              // Also shift any footer / version label below "О приложении"
+              for (UIView *sub in cv.subviews) {
+                  if (sub == row || sub == aboutCell || sub.hidden) continue;
+                  if ([sub isKindOfClass:[UICollectionReusableView class]] && sub.frame.origin.y >= origY + rowH - 2.0) {
+                      CGFloat sy = sub.frame.origin.y;
+                      NSNumber *sOrig = objc_getAssociatedObject(sub, kKometOrigYKey);
+                      NSNumber *sShift = objc_getAssociatedObject(sub, kKometShiftedYKey);
+                      CGFloat baseSubY = sy;
+                      if (sOrig != nil && sShift != nil && fabs(sy - [sShift doubleValue]) < 1.5) {
+                          baseSubY = [sOrig doubleValue];
+                      } else {
+                          objc_setAssociatedObject(sub, kKometOrigYKey, @(sy), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                       }
+                      CGFloat newSubY = baseSubY + shiftDelta;
+                      if (fabs(sy - newSubY) > 0.5) {
+                          CGRect sf = sub.frame;
+                          sf.origin.y = newSubY;
+                          sub.frame = sf;
+                          objc_setAssociatedObject(sub, kKometShiftedYKey, @(newSubY), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                      }
+                  }
+              }
+
+              // Add extra bottom contentInset once so scrolling reaches cleanly below "О приложении"
+              if (objc_getAssociatedObject(cv, kKometInsetAddedKey) == nil) {
+                  objc_setAssociatedObject(cv, kKometInsetAddedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                  UIEdgeInsets ci = cv.contentInset;
+                  ci.bottom += shiftDelta + 8.0;
+                  cv.contentInset = ci;
+              }
+          }
+
+          static void Hook_CVLayoutSubviews(id self, SEL _cmd) {
+              ((void (*)(id, SEL))gOrigCVLayoutSubviews)(self, _cmd);
+              if (self == gSettingsCollectionView) {
+                  KometLayoutNativeSettingsRowInCV((UICollectionView *)self);
+              }
+          }
+
+          static void KometBindSettingsCollectionView(UIView *headerView) {
+              if (headerView == nil) return;
+              UIView *cur = headerView.superview;
+              while (cur != nil) {
+                  if ([cur isKindOfClass:[UICollectionView class]]) {
+                      gSettingsCollectionView = (UICollectionView *)cur;
+                      KometLayoutNativeSettingsRowInCV(gSettingsCollectionView);
                       break;
                   }
-                  resp = resp.nextResponder;
+                  cur = cur.superview;
               }
           }
 
@@ -481,15 +707,13 @@ jobs:
 
           static id Hook_SettingsHeaderInit(id self, SEL _cmd, CGRect frame) {
               id res = ((id (*)(id, SEL, CGRect))gOrigSettingsHeaderInit)(self, _cmd, frame);
-              if (res) {
-                  KometAttachButtonToSettingsHeader((UIView *)res);
-              }
+              if (res) KometBindSettingsCollectionView((UIView *)res);
               return res;
           }
 
           static id Hook_SettingsHeaderPrefAttrs(id self, SEL _cmd, id attrs) {
               id res = ((id (*)(id, SEL, id))gOrigSettingsHeaderPrefAttrs)(self, _cmd, attrs);
-              KometAttachButtonToSettingsHeader((UIView *)self);
+              KometBindSettingsCollectionView((UIView *)self);
               return res;
           }
 
@@ -497,10 +721,10 @@ jobs:
               if (gOrigSettingsHeaderLayout) {
                   ((void (*)(id, SEL))gOrigSettingsHeaderLayout)(self, _cmd);
               } else {
-                  struct objc_super sup = { self, class_getSuperclass(object_getClass(self)) };
+                  struct objc_super sup = { self, class_getSuperclass(objc_getClass("_TtC10SettingsUI18SettingsHeaderView")) };
                   ((void (*)(struct objc_super *, SEL))objc_msgSendSuper)(&sup, _cmd);
               }
-              KometAttachButtonToSettingsHeader((UIView *)self);
+              KometBindSettingsCollectionView((UIView *)self);
           }
 
           // ============================================================================
@@ -1588,10 +1812,11 @@ jobs:
               gMessageCellClass      = objc_getClass("_TtC13ChatHistoryUI11MessageCell");
               gTimeAndStatusClass    = objc_getClass("_TtC13ChatHistoryUI24MessageTimeAndStatusView");
 
-              // 1. Settings Header Menu Injection
+              // 1. Native "Komet Mod" Settings Row Right Above "О приложении"
               KometHookMethod("_TtC10SettingsUI18SettingsHeaderView", "initWithFrame:", (IMP)Hook_SettingsHeaderInit, &gOrigSettingsHeaderInit);
               KometHookMethod("_TtC10SettingsUI18SettingsHeaderView", "preferredLayoutAttributesFittingAttributes:", (IMP)Hook_SettingsHeaderPrefAttrs, &gOrigSettingsHeaderPrefAttrs);
               KometHookOrAddMethod("_TtC10SettingsUI18SettingsHeaderView", "layoutSubviews", "v@:", (IMP)Hook_SettingsHeaderLayout, &gOrigSettingsHeaderLayout);
+              KometHookMethod("UICollectionView", "layoutSubviews", (IMP)Hook_CVLayoutSubviews, &gOrigCVLayoutSubviews);
 
               // 2. Anti-Delete (Live + YapDatabase Persistence)
               KometHookMethod("YAQINMessageDeleteNotification", "initWithDictionary:", (IMP)Hook_DeleteNotifInitWithDict, &gOrigDeleteNotifInit);
@@ -1730,8 +1955,6 @@ jobs:
           gh release create "$TAG" out/Max_Yaqin_1.3.0_Komet_LiquidGlass.ipa out/KometYaqinMod.dylib \
             --repo "${GITHUB_REPOSITORY}" \
             --title "Max Yaqin 1.3.0 + Komet Mod + Native Liquid Glass (v${GITHUB_RUN_NUMBER})" \
-            --notes "KometYaqinMod v12 (v3 stable baseline + Fixed YAQINLottieView / LottieAnimationView Disappearing Icons):
-          - Hooked _TtC16YAQINLottieUtils15YAQINLottieView, _TtC6Lottie19LottieAnimationView, and _TtC6Lottie23LottieAnimationViewBase (setHidden:, setAlpha:, removeFromSuperview, stopAnimating) so pinned tab bar animations NEVER disappear after playback
-          - Added startAnimating trigger for all tabs including Chats
-          - Active tab tinted with UITabBar.tintColor, inactive tabs with unselectedItemTintColor
-          - No tab switch vibration, Chats unread badge fix, all v3 Komet features & notifications intact"
+            --notes "KometYaqinMod v13 (Native 'Komet Mod' Settings Row Right Above 'О приложении' + v12 Liquid Glass TabBar):
+          - Replaced floating header/navbar button with a full native-styled 'Komet Mod' Settings row placed at the bottom right above 'О приложении' (matches exact card background, cornerRadius, font, icon alignment, highlight state, and native push navigation like 'Безопасность')
+          - Keeps all v12 fixes (permanent Lottie tab icons, no vibration, Chats unread badge fix, persistent deleted messages, edit history, Ghost Mode, notifications untouched)"
