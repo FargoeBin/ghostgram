@@ -223,7 +223,7 @@ jobs:
           static UIColor *gCapturedIconTint     = nil;
           static UIColor *gCapturedTextColor    = nil;
           static CGColorRef gCapturedBorderCol  = NULL;
-          static CGFloat gCapturedCardRadius    = 24.0;
+          static CGFloat gCapturedCardRadius    = 16.0;
           static CGFloat gCapturedBorderWidth   = 0.0;
           static CGFloat gCapturedCardInsetX    = 16.0;
           static CGFloat gCapturedIconLeadingX  = 16.0;
@@ -550,7 +550,9 @@ jobs:
           @property (nonatomic, retain) UIImageView *iconView;
           @property (nonatomic, retain) UILabel *titleLabel;
           @property (nonatomic, retain) UIImageView *chevronView;
+          @property (nonatomic, retain) UIView *separatorView;
           @property (nonatomic, retain) UIColor *normalBgColor;
+          @property (nonatomic, assign) BOOL embeddedInOutline;
           @property (nonatomic, assign) CGFloat iconLeadingX;
           @property (nonatomic, assign) CGFloat iconSize;
           @property (nonatomic, assign) CGFloat titleLeadingX;
@@ -595,6 +597,10 @@ jobs:
                   self.chevronView.tintColor = [UIColor tertiaryLabelColor];
                   [self addSubview:self.chevronView];
 
+                  self.separatorView = [[[UIView alloc] init] autorelease];
+                  self.separatorView.backgroundColor = [UIColor separatorColor];
+                  [self addSubview:self.separatorView];
+
                   [self addTarget:[KometMenuLauncher shared] action:@selector(openKometSettings:) forControlEvents:UIControlEventTouchUpInside];
               }
               return self;
@@ -604,13 +610,14 @@ jobs:
               [_iconView release];
               [_titleLabel release];
               [_chevronView release];
+              [_separatorView release];
               [_normalBgColor release];
               [super dealloc];
           }
 
           - (void)setHighlighted:(BOOL)highlighted {
               [super setHighlighted:highlighted];
-              UIColor *base = self.normalBgColor ?: [UIColor secondarySystemGroupedBackgroundColor];
+              UIColor *base = self.embeddedInOutline ? [UIColor clearColor] : (self.normalBgColor ?: [UIColor secondarySystemGroupedBackgroundColor]);
               self.backgroundColor = highlighted ? [UIColor systemFillColor] : base;
           }
 
@@ -624,6 +631,9 @@ jobs:
               self.chevronView.frame = CGRectMake(w - self.chevronTrailing - cw, (h - ch) * 0.5, cw, ch);
               CGFloat rightPad = self.chevronView.hidden ? 16.0 : (self.chevronTrailing + cw + 8.0);
               self.titleLabel.frame = CGRectMake(self.titleLeadingX, 0.0, MAX(40.0, w - self.titleLeadingX - rightPad), h);
+              CGFloat sepH = 1.0 / [UIScreen mainScreen].scale;
+              self.separatorView.frame = CGRectMake(self.titleLeadingX, h - sepH, MAX(0.0, w - self.titleLeadingX), sepH);
+              self.separatorView.hidden = !self.embeddedInOutline;
           }
 
           @end
@@ -840,25 +850,24 @@ jobs:
               if (rowH < 44.0) rowH = 52.0;
               if (rowH > 64.0) rowH = 52.0;
 
-              // Find OutlineDecorationViews in cv.subviews to get exact card frame, color, cornerRadius, border & section gap
+              // Find OutlineDecorationViews in cv.subviews:
+              // - aboutOutline: wraps "О приложении" (we will expand its height to wrap BOTH Komet Mod + О приложении!)
+              // - multiRowOutline: a multi-row card (height >= 80pt, like Избранное+Папки) for exact card cornerRadius
               UIView *aboutOutline = nil;
+              UIView *multiRowOutline = nil;
               UIView *anyOutline = nil;
-              CGFloat bestPrevMaxY = -1.0;
 
               for (UIView *sub in cv.subviews) {
                   if (outlineCls != Nil && [sub isKindOfClass:outlineCls]) {
                       anyOutline = sub;
-                      NSNumber *sOrig = objc_getAssociatedObject(sub, kKometOrigYKey);
-                      NSNumber *sShift = objc_getAssociatedObject(sub, kKometShiftedYKey);
                       CGFloat oY = sub.frame.origin.y;
-                      if (sOrig != nil && sShift != nil && fabs(oY - [sShift doubleValue]) < 2.0) {
-                          oY = [sOrig doubleValue];
-                      }
-                      CGFloat oMaxY = oY + sub.frame.size.height;
-                      if (origCellY >= oY - 6.0 && origCellY < oMaxY + 6.0) {
+                      CGFloat oH = sub.frame.size.height;
+                      NSNumber *origHNum = objc_getAssociatedObject(sub, kKometOrigYKey);
+                      CGFloat baseH = origHNum ? [origHNum doubleValue] : oH;
+                      if (origCellY >= oY - 6.0 && origCellY < oY + baseH + 6.0) {
                           aboutOutline = sub;
-                      } else if (oMaxY <= origCellY + 4.0 && oMaxY > bestPrevMaxY) {
-                          bestPrevMaxY = oMaxY;
+                      } else if (oH >= 80.0 && multiRowOutline == nil) {
+                          multiRowOutline = sub;
                       }
                   }
               }
@@ -867,10 +876,8 @@ jobs:
               CGFloat cardX = attrs.frame.origin.x;
               CGFloat cardW = attrs.frame.size.width;
               CGFloat cardOrigY = origCellY;
-              CGFloat cardH = rowH;
-              CGFloat sectionGap = 8.0;
 
-              UIView *refOutline = aboutOutline ?: anyOutline;
+              UIView *refOutline = multiRowOutline ?: (aboutOutline ?: anyOutline);
               UIView *refInner = KometFindOutlineInnerView(refOutline);
               if (refOutline != nil && refInner != nil) {
                   CGRect innerInCV = [refInner convertRect:refInner.bounds toView:cv];
@@ -879,28 +886,22 @@ jobs:
                       cardW = innerInCV.size.width;
                   }
               }
+              CGFloat origAboutOutlineH = rowH;
               if (aboutOutline != nil) {
-                  NSNumber *sOrig = objc_getAssociatedObject(aboutOutline, kKometOrigYKey);
-                  NSNumber *sShift = objc_getAssociatedObject(aboutOutline, kKometShiftedYKey);
-                  CGFloat oY = aboutOutline.frame.origin.y;
-                  if (sOrig != nil && sShift != nil && fabs(oY - [sShift doubleValue]) < 2.0) {
-                      oY = [sOrig doubleValue];
+                  cardOrigY = aboutOutline.frame.origin.y;
+                  NSNumber *savedOrigH = objc_getAssociatedObject(aboutOutline, kKometOrigYKey);
+                  NSNumber *savedExpH = objc_getAssociatedObject(aboutOutline, kKometShiftedYKey);
+                  CGFloat curH = aboutOutline.frame.size.height;
+                  if (savedOrigH != nil && savedExpH != nil && fabs(curH - [savedExpH doubleValue]) < 2.0) {
+                      origAboutOutlineH = [savedOrigH doubleValue];
                   } else {
-                      objc_setAssociatedObject(aboutOutline, kKometOrigYKey, @(oY), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                  }
-                  cardOrigY = oY;
-                  if (aboutOutline.frame.size.height >= 44.0 && aboutOutline.frame.size.height <= 68.0) {
-                      cardH = aboutOutline.frame.size.height;
-                  }
-                  if (bestPrevMaxY > 0.0) {
-                      CGFloat measuredGap = cardOrigY - bestPrevMaxY;
-                      if (measuredGap >= 4.0 && measuredGap <= 16.0) {
-                          sectionGap = measuredGap;
-                      }
+                      origAboutOutlineH = curH;
+                      objc_setAssociatedObject(aboutOutline, kKometOrigYKey, @(origAboutOutlineH), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                   }
               }
 
-              CGFloat shiftDelta = cardH + sectionGap;
+              // Combined inside ONE single card (like Избранное + Папки): no gap between Komet Mod & О приложении!
+              CGFloat shiftDelta = rowH;
 
               // Find a visible GenericFormCell ("Безопасность" etc.) to mirror exact font, colors, icon & chevron
               UICollectionViewCell *styleCell = nil;
@@ -961,14 +962,35 @@ jobs:
                   row.backgroundColor = fallbackBg;
               }
               if (foundRadius > 0.0) {
-                  row.layer.cornerRadius = foundRadius;
                   gCapturedCardRadius = foundRadius;
               }
-              row.layer.borderWidth = foundBorderW;
-              row.layer.borderColor = foundBorderC;
               gCapturedBorderWidth = foundBorderW;
               if (gCapturedBorderCol != NULL) { CGColorRelease(gCapturedBorderCol); gCapturedBorderCol = NULL; }
               if (foundBorderC != NULL) gCapturedBorderCol = CGColorRetain(foundBorderC);
+
+              // Embed Komet Mod directly inside aboutOutline (combined card with "О приложении" + hairline separator!)
+              if (aboutOutline != nil) {
+                  row.embeddedInOutline = YES;
+                  if (!row.highlighted) row.backgroundColor = [UIColor clearColor];
+                  row.layer.borderWidth = 0.0;
+                  row.layer.borderColor = NULL;
+                  row.layer.cornerRadius = gCapturedCardRadius;
+                  if (@available(iOS 11.0, *)) {
+                      row.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
+                  }
+              } else {
+                  row.embeddedInOutline = NO;
+                  if (foundCardBg != nil) {
+                      row.normalBgColor = foundCardBg;
+                      if (!row.highlighted) row.backgroundColor = foundCardBg;
+                  }
+                  row.layer.cornerRadius = gCapturedCardRadius;
+                  if (@available(iOS 11.0, *)) {
+                      row.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner | kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
+                  }
+                  row.layer.borderWidth = foundBorderW;
+                  row.layer.borderColor = foundBorderC;
+              }
 
               // Copy exact icon, title (TextFrameView!) & chevron metrics directly from GenericFormCell ("Безопасность")
               if (styleCell != nil) {
@@ -1046,22 +1068,32 @@ jobs:
                   [row setNeedsLayout];
               }
 
-              CGRect rowFrame = CGRectMake(cardX, cardOrigY, cardW, cardH);
+              CGRect rowFrame = CGRectMake(cardX, origCellY, cardW, rowH);
               if (!CGRectEqualToRect(row.frame, rowFrame)) {
                   row.frame = rowFrame;
               }
               row.hidden = NO;
 
-              // Shift "О приложении" outline AND cell together by exact shiftDelta (tight native gap!)
+              // Expand "О приложении"'s OutlineDecorationView height so ONE single card wraps BOTH Komet Mod & О приложении!
               if (aboutOutline != nil) {
-                  CGFloat targetOutlineY = cardOrigY + shiftDelta;
-                  if (fabs(aboutOutline.frame.origin.y - targetOutlineY) > 0.5) {
+                  CGFloat targetOutlineH = origAboutOutlineH + rowH;
+                  if (fabs(aboutOutline.frame.size.height - targetOutlineH) > 0.5) {
                       CGRect of = aboutOutline.frame;
-                      of.origin.y = targetOutlineY;
+                      of.size.height = targetOutlineH;
                       aboutOutline.frame = of;
-                      objc_setAssociatedObject(aboutOutline, kKometShiftedYKey, @(targetOutlineY), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                      [aboutOutline setNeedsLayout];
+                      [aboutOutline layoutIfNeeded];
+                      objc_setAssociatedObject(aboutOutline, kKometShiftedYKey, @(targetOutlineH), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                  }
+                  if (row.superview == cv) {
+                      NSUInteger idxRow = [cv.subviews indexOfObjectIdenticalTo:row];
+                      NSUInteger idxOut = [cv.subviews indexOfObjectIdenticalTo:aboutOutline];
+                      if (idxRow != NSNotFound && idxOut != NSNotFound && idxRow < idxOut) {
+                          [cv insertSubview:row aboveSubview:aboutOutline];
+                      }
                   }
               }
+              // Shift "О приложении" cell directly below Komet Mod inside the same card
               UICollectionViewCell *aboutCell = [cv cellForItemAtIndexPath:aboutIP];
               if (aboutCell != nil) {
                   CGFloat targetCellY = origCellY + shiftDelta;
@@ -1083,12 +1115,12 @@ jobs:
                       CGFloat baseSubY = sy;
                       if (sOrig != nil && sShift != nil && fabs(sy - [sShift doubleValue]) < 2.0) {
                           baseSubY = [sOrig doubleValue];
-                      } else if (sy >= cardOrigY + cardH - 2.0) {
+                      } else if (sy >= cardOrigY + origAboutOutlineH - 2.0) {
                           objc_setAssociatedObject(sub, kKometOrigYKey, @(sy), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                       } else {
                           continue;
                       }
-                      if (baseSubY >= cardOrigY + cardH - 2.0) {
+                      if (baseSubY >= cardOrigY + origAboutOutlineH - 2.0) {
                           CGFloat newSubY = baseSubY + shiftDelta;
                           if (fabs(sy - newSubY) > 0.5) {
                               CGRect sf = sub.frame;
