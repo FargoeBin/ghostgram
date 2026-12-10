@@ -442,7 +442,15 @@ jobs:
                   self.navigationItem.compactAppearance = navApp;
               }
 
-              if (self.navigationController == nil || self.navigationController.viewControllers.count <= 1) {
+              if (self.navigationController != nil && self.navigationController.viewControllers.count > 1) {
+                  // Native Liquid Glass Back arrow without UIKit's empty long-press history menu
+                  self.navigationItem.hidesBackButton = YES;
+                  UIImageSymbolConfiguration *backCfg = [UIImageSymbolConfiguration configurationWithPointSize:17.0 weight:UIImageSymbolWeightSemibold];
+                  UIImage *backImg = [UIImage systemImageNamed:@"chevron.left" withConfiguration:backCfg];
+                  UIBarButtonItem *backBtn = [[[UIBarButtonItem alloc] initWithImage:backImg style:UIBarButtonItemStylePlain target:self action:@selector(closeTapped)] autorelease];
+                  self.navigationItem.leftBarButtonItem = backBtn;
+                  self.navigationController.interactivePopGestureRecognizer.enabled = YES;
+              } else {
                   self.navigationItem.rightBarButtonItem = [[[UIBarButtonItem alloc]
                       initWithBarButtonSystemItem:UIBarButtonSystemItemDone
                                            target:self
@@ -1860,9 +1868,40 @@ jobs:
           // ============================================================================
 
           static const NSInteger kKometBackGlassTag = 0x4B4D6267;
+          static const void     *kKometBackPressKey = &kKometBackPressKey;
           static IMP gOrigNavIslandLayout = NULL;
           static IMP gOrigNavHeaderLayout = NULL;
           static IMP gOrigMatNavHeaderLayout = NULL;
+
+          @interface KometBackGlassPressHelper : NSObject <UIGestureRecognizerDelegate>
+          + (instancetype)shared;
+          - (void)handlePress:(UILongPressGestureRecognizer *)gr;
+          @end
+
+          @implementation KometBackGlassPressHelper
+          + (instancetype)shared {
+              static KometBackGlassPressHelper *inst = nil;
+              static dispatch_once_t once;
+              dispatch_once(&once, ^{ inst = [[KometBackGlassPressHelper alloc] init]; });
+              return inst;
+          }
+          - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
+              return YES;
+          }
+          - (void)handlePress:(UILongPressGestureRecognizer *)gr {
+              UIView *glass = [gr.view viewWithTag:kKometBackGlassTag];
+              if (glass == nil) return;
+              if (gr.state == UIGestureRecognizerStateBegan) {
+                  [UIView animateWithDuration:0.18 delay:0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
+                      glass.transform = CGAffineTransformMakeScale(1.16, 1.16);
+                  } completion:nil];
+              } else if (gr.state == UIGestureRecognizerStateEnded || gr.state == UIGestureRecognizerStateCancelled || gr.state == UIGestureRecognizerStateFailed) {
+                  [UIView animateWithDuration:0.38 delay:0 usingSpringWithDamping:0.55 initialSpringVelocity:0.9 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
+                      glass.transform = CGAffineTransformIdentity;
+                  } completion:nil];
+              }
+          }
+          @end
 
           static UIVisualEffect *KometCreateNativeBackGlassEffect(BOOL dark) {
               @try {
@@ -1903,11 +1942,17 @@ jobs:
                   btnView.backgroundColor = [UIColor clearColor];
               }
 
-              CGFloat gw = MAX(sz.width, 40.0);
-              CGFloat gh = MAX(sz.height, 40.0);
-              if (gw > 44.0 && gw < 54.0 && gh <= 44.0) gw = gh; // keep compact back arrow perfectly circular
-              CGRect targetFrame = CGRectMake((sz.width - gw) * 0.5, (sz.height - gh) * 0.5, gw, gh);
-              if (btnView.clipsToBounds && (gw > sz.width + 0.5 || gh > sz.height + 0.5)) {
+              // Exact native iOS 26 Back button orb size: 44x44 (or pill if wider with unread badge), aligned to 16pt leading edge
+              CGFloat gh = 44.0;
+              CGFloat gw = (sz.width > 56.0) ? sz.width : 44.0;
+              CGFloat offsetX = (sz.width - gw) * 0.5;
+              if (!isIsland && btnView.superview != nil) {
+                  // Keep exact 16pt margin from left screen edge like native iOS 26 Back button
+                  CGFloat curLeft = btnView.frame.origin.x + offsetX;
+                  if (curLeft < 14.0) offsetX += (16.0 - curLeft);
+              }
+              CGRect targetFrame = CGRectMake(offsetX, (sz.height - gh) * 0.5, gw, gh);
+              if (btnView.clipsToBounds) {
                   btnView.clipsToBounds = NO;
               }
 
@@ -1920,7 +1965,7 @@ jobs:
                   glass.clipsToBounds = YES;
                   glass.frame = targetFrame;
                   [btnView insertSubview:glass atIndex:0];
-              } else if (!CGRectEqualToRect(glass.frame, targetFrame)) {
+              } else if (CGAffineTransformIsIdentity(glass.transform) && !CGRectEqualToRect(glass.frame, targetFrame)) {
                   glass.frame = targetFrame;
               }
               CGFloat r = gh * 0.5;
@@ -1929,6 +1974,17 @@ jobs:
                   if (@available(iOS 13.0, *)) {
                       glass.layer.cornerCurve = kCACornerCurveContinuous;
                   }
+              }
+
+              // Attach non-cancelling liquid jelly spring press gesture once
+              if (objc_getAssociatedObject(btnView, kKometBackPressKey) == nil) {
+                  objc_setAssociatedObject(btnView, kKometBackPressKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                  UILongPressGestureRecognizer *lp = [[[UILongPressGestureRecognizer alloc] initWithTarget:[KometBackGlassPressHelper shared] action:@selector(handlePress:)] autorelease];
+                  lp.minimumPressDuration = 0.0;
+                  lp.cancelsTouchesInView = NO;
+                  lp.delaysTouchesBegan = NO;
+                  lp.delegate = [KometBackGlassPressHelper shared];
+                  [btnView addGestureRecognizer:lp];
               }
           }
 
@@ -2140,6 +2196,107 @@ jobs:
           // Permanently replaces static UITabBar icons with Yaqin's real Lottie animationViews:
           // - plays once on selection, then stays statically on its final frame (no jump/swap!)
           // - active tab tinted with tb.tintColor, inactive tabs with secondaryLabelColor
+          static NSUInteger gScrubbedTabIndex = NSNotFound;
+          static const void *kKometTabScrubKey = &kKometTabScrubKey;
+          static IMP gOrigTabBarSetSelectedItem = NULL;
+
+          static void KometApplyTabIconTints(UITabBarController *tbc, NSUInteger activeIdx) {
+              if (![tbc isKindOfClass:[UITabBarController class]]) return;
+              UITabBar *tb = tbc.tabBar;
+              if (tb == nil || ![tbc respondsToSelector:@selector(getControls)]) return;
+              NSArray *controls = [tbc performSelector:@selector(getControls)];
+              if (![controls isKindOfClass:[NSArray class]] || controls.count == 0) return;
+
+              UIColor *activeColor = tb.tintColor ?: [UIColor systemBlueColor];
+              UIColor *inactiveColor = tb.unselectedItemTintColor ?: [UIColor secondaryLabelColor];
+              NSUInteger count = MIN(controls.count, tbc.viewControllers.count);
+              for (NSUInteger i = 0; i < count; i++) {
+                  UIControl *ctrl = controls[i];
+                  if (![ctrl isKindOfClass:[UIControl class]]) continue;
+                  UIView *animView = objc_getAssociatedObject(ctrl, kKometBoundAnimViewKey);
+                  if (animView != nil) {
+                      KometTintAnimationView(animView, (i == activeIdx) ? activeColor : inactiveColor);
+                  }
+              }
+          }
+
+          @interface KometTabBarScrubHelper : NSObject <UIGestureRecognizerDelegate>
+          + (instancetype)shared;
+          - (void)handleScrub:(UILongPressGestureRecognizer *)gr;
+          @end
+
+          @implementation KometTabBarScrubHelper
+          + (instancetype)shared {
+              static KometTabBarScrubHelper *inst = nil;
+              static dispatch_once_t once;
+              dispatch_once(&once, ^{ inst = [[KometTabBarScrubHelper alloc] init]; });
+              return inst;
+          }
+          - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
+              return YES;
+          }
+          - (void)handleScrub:(UILongPressGestureRecognizer *)gr {
+              UITabBarController *tbc = gActiveTabBarController;
+              if (tbc == nil || ![tbc isKindOfClass:[UITabBarController class]]) return;
+              UITabBar *tb = tbc.tabBar;
+              if (tb == nil || gr.view != tb) return;
+
+              if (gr.state == UIGestureRecognizerStateBegan || gr.state == UIGestureRecognizerStateChanged) {
+                  CGPoint pt = [gr locationInView:tb];
+                  NSUInteger bestIdx = NSNotFound;
+                  if ([tbc respondsToSelector:@selector(getControls)]) {
+                      NSArray *controls = [tbc performSelector:@selector(getControls)];
+                      NSUInteger count = MIN(controls.count, tbc.viewControllers.count);
+                      CGFloat bestDist = 1e9;
+                      for (NSUInteger i = 0; i < count; i++) {
+                          UIControl *ctrl = controls[i];
+                          if (![ctrl isKindOfClass:[UIControl class]]) continue;
+                          UIImageView *icon = objc_getAssociatedObject(ctrl, kKometBoundIconKey);
+                          if (icon != nil && icon.superview != nil) {
+                              CGFloat cx = CGRectGetMidX([icon convertRect:icon.bounds toView:tb]);
+                              CGFloat d = fabs(cx - pt.x);
+                              if (d < bestDist) { bestDist = d; bestIdx = i; }
+                          }
+                      }
+                      if (bestIdx == NSNotFound && count > 0 && tb.bounds.size.width > 1.0) {
+                          CGFloat ratio = pt.x / tb.bounds.size.width;
+                          if (ratio < 0.0) ratio = 0.0;
+                          if (ratio >= 1.0) ratio = 0.9999;
+                          bestIdx = (NSUInteger)(ratio * (CGFloat)count);
+                      }
+                  }
+                  if (bestIdx != NSNotFound && bestIdx != gScrubbedTabIndex) {
+                      gScrubbedTabIndex = bestIdx;
+                      KometApplyTabIconTints(tbc, bestIdx);
+                  }
+              } else if (gr.state == UIGestureRecognizerStateEnded || gr.state == UIGestureRecognizerStateCancelled || gr.state == UIGestureRecognizerStateFailed) {
+                  gScrubbedTabIndex = NSNotFound;
+                  NSUInteger selIdx = tbc.selectedIndex;
+                  if (tb.selectedItem != nil) {
+                      NSUInteger itemIdx = [tb.items indexOfObject:tb.selectedItem];
+                      if (itemIdx != NSNotFound) selIdx = itemIdx;
+                  }
+                  KometApplyTabIconTints(tbc, selIdx);
+                  dispatch_async(dispatch_get_main_queue(), ^{
+                      if (gScrubbedTabIndex == NSNotFound && gActiveTabBarController == tbc) {
+                          KometApplyTabIconTints(tbc, tbc.selectedIndex);
+                      }
+                  });
+              }
+          }
+          @end
+
+          static void Hook_TabBarSetSelectedItem(UITabBar *self, SEL _cmd, UITabBarItem *item) {
+              ((void (*)(id, SEL, id))gOrigTabBarSetSelectedItem)(self, _cmd, item);
+              UITabBarController *tbc = gActiveTabBarController;
+              if (tbc != nil && self == tbc.tabBar && item != nil && gScrubbedTabIndex == NSNotFound) {
+                  NSUInteger idx = [self.items indexOfObject:item];
+                  if (idx != NSNotFound) {
+                      KometApplyTabIconTints(tbc, idx);
+                  }
+              }
+          }
+
           static void KometSyncPermanentTabBarAnimations(UITabBarController *tbc, NSUInteger replayIdx) {
               if (![tbc isKindOfClass:[UITabBarController class]]) return;
               if (!KometBool(kKometLiquidTabBar, YES)) return;
@@ -2149,6 +2306,17 @@ jobs:
               if (tb == nil || tb.hidden || tb.bounds.size.width < 40.0) return;
               if (![tbc respondsToSelector:@selector(getControls)]) return;
 
+              if (objc_getAssociatedObject(tb, kKometTabScrubKey) == nil) {
+                  objc_setAssociatedObject(tb, kKometTabScrubKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                  UILongPressGestureRecognizer *scrubGR = [[[UILongPressGestureRecognizer alloc] initWithTarget:[KometTabBarScrubHelper shared] action:@selector(handleScrub:)] autorelease];
+                  scrubGR.minimumPressDuration = 0.0;
+                  scrubGR.cancelsTouchesInView = NO;
+                  scrubGR.delaysTouchesBegan = NO;
+                  scrubGR.delaysTouchesEnded = NO;
+                  scrubGR.delegate = [KometTabBarScrubHelper shared];
+                  [tb addGestureRecognizer:scrubGR];
+              }
+
               NSArray *controls = [tbc performSelector:@selector(getControls)];
               if (![controls isKindOfClass:[NSArray class]] || controls.count == 0) return;
 
@@ -2157,7 +2325,11 @@ jobs:
 
               UIColor *activeColor = tb.tintColor ?: [UIColor systemBlueColor];
               UIColor *inactiveColor = tb.unselectedItemTintColor ?: [UIColor secondaryLabelColor];
-              NSUInteger selIdx = tbc.selectedIndex;
+              NSUInteger selIdx = (gScrubbedTabIndex != NSNotFound) ? gScrubbedTabIndex : tbc.selectedIndex;
+              if (gScrubbedTabIndex == NSNotFound && tb.selectedItem != nil) {
+                  NSUInteger itemIdx = [tb.items indexOfObject:tb.selectedItem];
+                  if (itemIdx != NSNotFound) selIdx = itemIdx;
+              }
               NSUInteger count = MIN(controls.count, vcs.count);
 
               for (NSUInteger i = 0; i < count; i++) {
@@ -2561,6 +2733,7 @@ jobs:
               KometHookOrAddMethod("_TtC6Lottie23LottieAnimationViewBase", "setAlpha:", "v@:d", (IMP)Hook_LottieBaseSetAlpha, &gOrigLottieBaseSetAlpha);
               KometHookOrAddMethod("_TtC6Lottie23LottieAnimationViewBase", "removeFromSuperview", "v@:", (IMP)Hook_LottieBaseRemoveFromSuper, &gOrigLottieBaseRemoveFromSuper);
 
+              KometHookMethod("UITabBar", "setSelectedItem:", (IMP)Hook_TabBarSetSelectedItem, &gOrigTabBarSetSelectedItem);
               KometHookMethod("UITabBarItem", "setBadgeValue:", (IMP)Hook_TabBarItemSetBadgeValue, &gOrigSetBadgeValue);
               KometHookMethod("YAQINUnreadBadgeController", "setBadgeValue:forChat:", (IMP)Hook_BadgeSetForChat, &gOrigBadgeSetForChat);
               KometHookMethod("YAQINUnreadBadgeController", "setBadgeValuesForChats:", (IMP)Hook_BadgeSetForChats, &gOrigBadgeSetForChats);
@@ -2648,8 +2821,8 @@ jobs:
             --repo "${GITHUB_REPOSITORY}" \
             --title "Max Yaqin 1.3.0 + Komet Mod + Native Liquid Glass (v${GITHUB_RUN_NUMBER})" \
             --notes "KometYaqinMod v${GITHUB_RUN_NUMBER}:
-          - Fixed Komet Mod row font (live-captured NSFontAttributeName from YAQINFormKit.GenericFormCell)
-          - Fixed false 999+ unread badge on Chats tab on launch & when offline
-          - Native Apple Liquid Glass (UIGlassEffect interactive=YES) Back button island & transparent navigation bar in Komet Mod settings
-          - Combined Komet Mod + О приложении unified 27pt card with hairline separator & soft tap highlight
+          - Interactive liquid jelly press animation + exact native 44x44 orb size & 16pt edge margin on Liquid Glass Back buttons everywhere
+          - Removed empty long-press history menu on Back button inside Komet Mod settings
+          - Real-time active icon tinting when swiping/scrubbing across the Liquid Glass TabBar without entering a tab
+          - Fixed Komet Mod row font, unified 27pt card with О приложении, and false 999+ unread badge
           - All Komet features & notifications intact"
