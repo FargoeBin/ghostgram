@@ -1863,150 +1863,159 @@ jobs:
           }
 
           // ============================================================================
-          // 8b. Native Apple Liquid Glass Back Button Everywhere
-          //     (NavigationBarHeaderView.backButtonView + MaterialNavigationBarHeaderView.leftIsland + NavigationBarIslandView)
+          // 8b. 100% Native iOS 26/27 UINavigationBar Liquid Glass Back Button Everywhere
+          //     Replaces Yaqin's custom backButtonView / leftIsland with a real transparent
+          //     UINavigationBar + chevron.left UIBarButtonItem (real Apple Liquid Glass orb,
+          //     real native press/refraction animation, real 16pt margin & centered chevron).
           // ============================================================================
 
-          static const NSInteger kKometBackGlassTag = 0x4B4D6267;
-          static const void     *kKometBackPressKey = &kKometBackPressKey;
-          static IMP gOrigNavIslandLayout = NULL;
-          static IMP gOrigNavHeaderLayout = NULL;
+          static const NSInteger kKometNativeBackBarTag    = 0x4B4D6E62;
+          static const void     *kKometNativeBackHeaderKey = &kKometNativeBackHeaderKey;
+          static const void     *kKometNativeBackOrigKey   = &kKometNativeBackOrigKey;
+          static IMP gOrigNavHeaderLayout    = NULL;
           static IMP gOrigMatNavHeaderLayout = NULL;
 
-          @interface KometBackGlassPressHelper : NSObject <UIGestureRecognizerDelegate>
+          static UIViewController *KometViewControllerForView(UIView *v) {
+              UIResponder *r = v;
+              while (r != nil) {
+                  if ([r isKindOfClass:[UIViewController class]]) {
+                      return (UIViewController *)r;
+                  }
+                  r = [r nextResponder];
+              }
+              return nil;
+          }
+
+          static UIControl *KometFindControlWithTargets(UIView *v, int depth) {
+              if (v == nil || depth > 5) return nil;
+              if ([v isKindOfClass:[UIControl class]] && ((UIControl *)v).allTargets.count > 0) {
+                  return (UIControl *)v;
+              }
+              for (UIView *sub in v.subviews) {
+                  UIControl *found = KometFindControlWithTargets(sub, depth + 1);
+                  if (found != nil) return found;
+              }
+              return nil;
+          }
+
+          @interface KometNativeBackBarHelper : NSObject
           + (instancetype)shared;
-          - (void)handlePress:(UILongPressGestureRecognizer *)gr;
+          - (void)handleNativeBackTap:(UIBarButtonItem *)sender;
           @end
 
-          @implementation KometBackGlassPressHelper
+          @implementation KometNativeBackBarHelper
           + (instancetype)shared {
-              static KometBackGlassPressHelper *inst = nil;
+              static KometNativeBackBarHelper *inst = nil;
               static dispatch_once_t once;
-              dispatch_once(&once, ^{ inst = [[KometBackGlassPressHelper alloc] init]; });
+              dispatch_once(&once, ^{ inst = [[KometNativeBackBarHelper alloc] init]; });
               return inst;
           }
-          - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
-              return YES;
-          }
-          - (void)handlePress:(UILongPressGestureRecognizer *)gr {
-              UIView *glass = [gr.view viewWithTag:kKometBackGlassTag];
-              if (glass == nil) return;
-              if (gr.state == UIGestureRecognizerStateBegan) {
-                  [UIView animateWithDuration:0.18 delay:0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
-                      glass.transform = CGAffineTransformMakeScale(1.16, 1.16);
-                  } completion:nil];
-              } else if (gr.state == UIGestureRecognizerStateEnded || gr.state == UIGestureRecognizerStateCancelled || gr.state == UIGestureRecognizerStateFailed) {
-                  [UIView animateWithDuration:0.38 delay:0 usingSpringWithDamping:0.55 initialSpringVelocity:0.9 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
-                      glass.transform = CGAffineTransformIdentity;
-                  } completion:nil];
+          - (void)handleNativeBackTap:(UIBarButtonItem *)sender {
+              UIView *origBack = objc_getAssociatedObject(sender, kKometNativeBackOrigKey);
+              UIView *headerView = objc_getAssociatedObject(sender, kKometNativeBackHeaderKey);
+
+              UIControl *origCtrl = KometFindControlWithTargets(origBack, 0);
+              if (origCtrl != nil) {
+                  [origCtrl sendActionsForControlEvents:UIControlEventTouchUpInside];
+                  return;
+              }
+              UIViewController *vc = KometViewControllerForView(headerView ?: origBack);
+              if (vc != nil) {
+                  if (vc.navigationController != nil && vc.navigationController.viewControllers.count > 1) {
+                      [vc.navigationController popViewControllerAnimated:YES];
+                  } else if (vc.presentingViewController != nil) {
+                      [vc dismissViewControllerAnimated:YES completion:nil];
+                  }
               }
           }
           @end
 
-          static UIVisualEffect *KometCreateNativeBackGlassEffect(BOOL dark) {
-              @try {
-                  Class glassCls = NSClassFromString(@"UIGlassEffect");
-                  if (glassCls != Nil) {
-                      SEL styleSel = sel_registerName("effectWithStyle:");
-                      if ([glassCls respondsToSelector:styleSel]) {
-                          id eff = ((id (*)(id, SEL, NSInteger))objc_msgSend)(glassCls, styleSel, 0);
-                          if (eff != nil) {
-                              SEL intSel = sel_registerName("setInteractive:");
-                              if ([eff respondsToSelector:intSel]) {
-                                  ((void (*)(id, SEL, BOOL))objc_msgSend)(eff, intSel, YES);
-                              }
-                              return (UIVisualEffect *)eff;
-                          }
-                      }
-                      id eff = [[[glassCls alloc] init] autorelease];
-                      if (eff != nil) return (UIVisualEffect *)eff;
-                  }
-              } @catch (NSException *ex) {
-              }
-              return [UIBlurEffect effectWithStyle:(dark ? UIBlurEffectStyleSystemUltraThinMaterialDark : UIBlurEffectStyleSystemUltraThinMaterialLight)];
-          }
+          static void KometInstallNativeBackBarInHeader(UIView *headerView, UIView *origBackView, BOOL isMaterialLeftIsland) {
+              if (headerView == nil || !KometBool(kKometLiquidTabBar, YES)) return;
+              UINavigationBar *nativeBar = (UINavigationBar *)[headerView viewWithTag:kKometNativeBackBarTag];
 
-          static void KometApplyGlassToBackButtonView(UIView *btnView, BOOL isIsland) {
-              if (btnView == nil || btnView.hidden || !KometBool(kKometLiquidTabBar, YES)) return;
-              CGSize sz = btnView.bounds.size;
-              if (sz.width < 16.0 || sz.width > 128.0 || sz.height < 16.0 || sz.height > 58.0) return;
+              BOOL shouldShow = (origBackView != nil &&
+                                 !origBackView.hidden &&
+                                 origBackView.superview != nil &&
+                                 origBackView.bounds.size.width >= 16.0 &&
+                                 origBackView.bounds.size.height >= 16.0 &&
+                                 origBackView.bounds.size.width <= 110.0);
 
-              if (isIsland) {
-                  id matView = KometSafeGetObjIvar(btnView, "materialView");
-                  if ([matView isKindOfClass:[UIView class]] && matView != btnView) {
-                      UIView *mv = (UIView *)matView;
-                      if (!mv.hidden && mv.tag != kKometBackGlassTag) mv.hidden = YES;
-                  }
-              }
-              if (![btnView.backgroundColor isEqual:[UIColor clearColor]]) {
-                  btnView.backgroundColor = [UIColor clearColor];
-              }
-
-              // Exact native iOS 26 Back button orb size: 44x44 (or pill if wider with unread badge), aligned to 16pt leading edge
-              CGFloat gh = 44.0;
-              CGFloat gw = (sz.width > 56.0) ? sz.width : 44.0;
-              CGFloat offsetX = (sz.width - gw) * 0.5;
-              if (!isIsland && btnView.superview != nil) {
-                  // Keep exact 16pt margin from left screen edge like native iOS 26 Back button
-                  CGFloat curLeft = btnView.frame.origin.x + offsetX;
-                  if (curLeft < 14.0) offsetX += (16.0 - curLeft);
-              }
-              CGRect targetFrame = CGRectMake(offsetX, (sz.height - gh) * 0.5, gw, gh);
-              if (btnView.clipsToBounds) {
-                  btnView.clipsToBounds = NO;
-              }
-
-              UIVisualEffectView *glass = (UIVisualEffectView *)[btnView viewWithTag:kKometBackGlassTag];
-              if (glass == nil || ![glass isKindOfClass:[UIVisualEffectView class]]) {
-                  BOOL dark = (btnView.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
-                  glass = [[[UIVisualEffectView alloc] initWithEffect:KometCreateNativeBackGlassEffect(dark)] autorelease];
-                  glass.tag = kKometBackGlassTag;
-                  glass.userInteractionEnabled = NO;
-                  glass.clipsToBounds = YES;
-                  glass.frame = targetFrame;
-                  [btnView insertSubview:glass atIndex:0];
-              } else if (CGAffineTransformIsIdentity(glass.transform) && !CGRectEqualToRect(glass.frame, targetFrame)) {
-                  glass.frame = targetFrame;
-              }
-              CGFloat r = gh * 0.5;
-              if (fabs(glass.layer.cornerRadius - r) > 0.5) {
-                  glass.layer.cornerRadius = r;
-                  if (@available(iOS 13.0, *)) {
-                      glass.layer.cornerCurve = kCACornerCurveContinuous;
+              if (shouldShow && isMaterialLeftIsland) {
+                  UIViewController *vc = KometViewControllerForView(headerView);
+                  if (vc != nil && (vc.navigationController == nil || vc.navigationController.viewControllers.count <= 1) && vc.presentingViewController == nil) {
+                      shouldShow = NO;
                   }
               }
 
-              // Attach non-cancelling liquid jelly spring press gesture once
-              if (objc_getAssociatedObject(btnView, kKometBackPressKey) == nil) {
-                  objc_setAssociatedObject(btnView, kKometBackPressKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                  UILongPressGestureRecognizer *lp = [[[UILongPressGestureRecognizer alloc] initWithTarget:[KometBackGlassPressHelper shared] action:@selector(handlePress:)] autorelease];
-                  lp.minimumPressDuration = 0.0;
-                  lp.cancelsTouchesInView = NO;
-                  lp.delaysTouchesBegan = NO;
-                  lp.delegate = [KometBackGlassPressHelper shared];
-                  [btnView addGestureRecognizer:lp];
+              if (!shouldShow) {
+                  if (nativeBar != nil && !nativeBar.hidden) {
+                      nativeBar.hidden = YES;
+                  }
+                  return;
               }
-          }
 
-          static void Hook_NavIslandLayout(id self, SEL _cmd) {
-              ((void (*)(id, SEL))gOrigNavIslandLayout)(self, _cmd);
-              KometApplyGlassToBackButtonView((UIView *)self, YES);
+              // Hide Yaqin's original back button completely (keep .hidden unchanged so we track Yaqin's own visibility)
+              if (origBackView.alpha != 0.0) origBackView.alpha = 0.0;
+              if (origBackView.userInteractionEnabled) origBackView.userInteractionEnabled = NO;
+              if (headerView.clipsToBounds) headerView.clipsToBounds = NO;
+
+              if (nativeBar == nil || ![nativeBar isKindOfClass:[UINavigationBar class]]) {
+                  nativeBar = [[[UINavigationBar alloc] initWithFrame:CGRectMake(0.0, 0.0, 88.0, 44.0)] autorelease];
+                  nativeBar.tag = kKometNativeBackBarTag;
+                  nativeBar.translucent = YES;
+                  nativeBar.backgroundColor = [UIColor clearColor];
+                  nativeBar.clipsToBounds = NO;
+                  nativeBar.tintColor = [UIColor labelColor];
+                  if ([nativeBar respondsToSelector:@selector(setStandardAppearance:)]) {
+                      UINavigationBarAppearance *app = [[[UINavigationBarAppearance alloc] init] autorelease];
+                      [app configureWithTransparentBackground];
+                      nativeBar.standardAppearance = app;
+                      nativeBar.scrollEdgeAppearance = app;
+                      nativeBar.compactAppearance = app;
+                  }
+                  UINavigationItem *navItem = [[[UINavigationItem alloc] initWithTitle:@""] autorelease];
+                  UIImage *chev = [UIImage systemImageNamed:@"chevron.left"];
+                  UIBarButtonItem *backBBI = [[[UIBarButtonItem alloc] initWithImage:chev
+                                                                               style:UIBarButtonItemStylePlain
+                                                                              target:[KometNativeBackBarHelper shared]
+                                                                              action:@selector(handleNativeBackTap:)] autorelease];
+                  objc_setAssociatedObject(backBBI, kKometNativeBackHeaderKey, headerView, OBJC_ASSOCIATION_ASSIGN);
+                  objc_setAssociatedObject(backBBI, kKometNativeBackOrigKey, origBackView, OBJC_ASSOCIATION_ASSIGN);
+                  navItem.leftBarButtonItem = backBBI;
+                  nativeBar.items = @[navItem];
+                  [headerView addSubview:nativeBar];
+              } else {
+                  UIBarButtonItem *backBBI = nativeBar.topItem.leftBarButtonItem;
+                  if (backBBI != nil) {
+                      objc_setAssociatedObject(backBBI, kKometNativeBackOrigKey, origBackView, OBJC_ASSOCIATION_ASSIGN);
+                  }
+              }
+
+              CGRect origInHeader = [origBackView.superview convertRect:origBackView.frame toView:headerView];
+              CGFloat barH = 44.0;
+              CGFloat barY = round(CGRectGetMidY(origInHeader) - barH * 0.5);
+              if (barY < 0.0) barY = 0.0;
+              CGRect targetFrame = CGRectMake(0.0, barY, 88.0, barH);
+              if (!CGRectEqualToRect(nativeBar.frame, targetFrame)) {
+                  nativeBar.frame = targetFrame;
+              }
+              if (nativeBar.hidden) nativeBar.hidden = NO;
+              if (headerView.subviews.lastObject != nativeBar) {
+                  [headerView bringSubviewToFront:nativeBar];
+              }
           }
 
           static void Hook_NavHeaderLayout(id self, SEL _cmd) {
               ((void (*)(id, SEL))gOrigNavHeaderLayout)(self, _cmd);
               id backBtn = KometSafeGetObjIvar(self, "backButtonView");
-              if ([backBtn isKindOfClass:[UIView class]]) {
-                  KometApplyGlassToBackButtonView((UIView *)backBtn, NO);
-              }
+              KometInstallNativeBackBarInHeader((UIView *)self, [backBtn isKindOfClass:[UIView class]] ? (UIView *)backBtn : nil, NO);
           }
 
           static void Hook_MatNavHeaderLayout(id self, SEL _cmd) {
               ((void (*)(id, SEL))gOrigMatNavHeaderLayout)(self, _cmd);
               id leftIsl = KometSafeGetObjIvar(self, "leftIsland");
-              if ([leftIsl isKindOfClass:[UIView class]]) {
-                  KometApplyGlassToBackButtonView((UIView *)leftIsl, YES);
-              }
+              KometInstallNativeBackBarInHeader((UIView *)self, [leftIsl isKindOfClass:[UIView class]] ? (UIView *)leftIsl : nil, YES);
           }
 
           // Collect icon-sized UIImageViews inside UITabBar (skipping badges & already-mounted Lottie views)
@@ -2138,6 +2147,8 @@ jobs:
 
           static void KometTintAnimationView(UIView *animView, UIColor *targetColor) {
               if (animView == nil || targetColor == nil) return;
+              [CATransaction begin];
+              [CATransaction setDisableActions:YES];
               animView.tintColor = targetColor;
               if ([animView respondsToSelector:@selector(setAttachmentTintColor:)]) {
                   [animView performSelector:@selector(setAttachmentTintColor:) withObject:targetColor];
@@ -2149,6 +2160,7 @@ jobs:
                   }
               }
               KometRecolorLayerTree(animView.layer, targetColor.CGColor, 0);
+              [CATransaction commit];
           }
 
           static void KometAlignAnimationViewToIcon(UIView *animView, UIImageView *icon) {
@@ -2310,6 +2322,7 @@ jobs:
                   objc_setAssociatedObject(tb, kKometTabScrubKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                   UILongPressGestureRecognizer *scrubGR = [[[UILongPressGestureRecognizer alloc] initWithTarget:[KometTabBarScrubHelper shared] action:@selector(handleScrub:)] autorelease];
                   scrubGR.minimumPressDuration = 0.0;
+                  scrubGR.allowableMovement = 10000.0;
                   scrubGR.cancelsTouchesInView = NO;
                   scrubGR.delaysTouchesBegan = NO;
                   scrubGR.delaysTouchesEnded = NO;
@@ -2319,6 +2332,12 @@ jobs:
 
               NSArray *controls = [tbc performSelector:@selector(getControls)];
               if (![controls isKindOfClass:[NSArray class]] || controls.count == 0) return;
+
+              NSMutableArray<UIImageView *> *allStaticIcons = [NSMutableArray array];
+              KometCollectTabIconImageViews(tb, tb, allStaticIcons, 0);
+              for (UIImageView *siv in allStaticIcons) {
+                  if (siv.alpha != 0.0) siv.alpha = 0.0;
+              }
 
               NSArray<UIImageView *> *slots = KometFindSortedTabSlotIcons(tb, vcs.count);
               if (slots.count == 0) return;
@@ -2763,7 +2782,6 @@ jobs:
               KometHookMethod("NSConcreteAttributedString", "initWithString:attributes:", (IMP)Hook_AttrInit_Conc, &gOrigAttrInit_Conc);
               KometHookMethod("NSConcreteMutableAttributedString", "initWithString:attributes:", (IMP)Hook_AttrInit_Mut, &gOrigAttrInit_Mut);
 
-              KometHookMethod("_TtC10YAQINUIKit23NavigationBarIslandView", "layoutSubviews", (IMP)Hook_NavIslandLayout, &gOrigNavIslandLayout);
               KometHookMethod("_TtC10YAQINUIKit23NavigationBarHeaderView", "layoutSubviews", (IMP)Hook_NavHeaderLayout, &gOrigNavHeaderLayout);
               KometHookMethod("_TtC10YAQINUIKit31MaterialNavigationBarHeaderView", "layoutSubviews", (IMP)Hook_MatNavHeaderLayout, &gOrigMatNavHeaderLayout);
 
@@ -2821,8 +2839,7 @@ jobs:
             --repo "${GITHUB_REPOSITORY}" \
             --title "Max Yaqin 1.3.0 + Komet Mod + Native Liquid Glass (v${GITHUB_RUN_NUMBER})" \
             --notes "KometYaqinMod v${GITHUB_RUN_NUMBER}:
-          - Interactive liquid jelly press animation + exact native 44x44 orb size & 16pt edge margin on Liquid Glass Back buttons everywhere
-          - Removed empty long-press history menu on Back button inside Komet Mod settings
-          - Real-time active icon tinting when swiping/scrubbing across the Liquid Glass TabBar without entering a tab
+          - Replaced Yaqin's custom Back buttons everywhere with a 100% genuine native iOS UINavigationBar Back button (real Apple Liquid Glass orb, real native press/refraction animation, real 16pt margin & centered chevron, no empty long-press menu)
+          - Fixed Liquid Glass TabBar swipe/scrub icon tinting (allowableMovement=10000 + hide duplicate static icons + zero-lag CATransaction recolor so hovered tab turns completely active color while swiping)
           - Fixed Komet Mod row font, unified 27pt card with О приложении, and false 999+ unread badge
           - All Komet features & notifications intact"
