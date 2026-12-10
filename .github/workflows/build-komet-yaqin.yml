@@ -231,6 +231,51 @@ jobs:
           static CGFloat gCapturedIconSize      = 24.0;
           static CGFloat gCapturedTitleLeadingX = 52.0;
 
+          // Live font & color capture from Yaqin's actual Settings rows ("Безопасность", "О приложении", etc.)
+          static IMP gOrigAttrInit_Base = NULL;
+          static IMP gOrigAttrInit_Conc = NULL;
+          static IMP gOrigAttrInit_Mut  = NULL;
+
+          static void KometTryCaptureSettingsFont(NSString *str, NSDictionary *attrs) {
+              if (gCapturedTitleFont != nil) return;
+              if (![str isKindOfClass:[NSString class]] || ![attrs isKindOfClass:[NSDictionary class]]) return;
+              if (str.length < 4 || str.length > 28) return;
+              if ([str isEqualToString:@"\u041e \u043f\u0440\u0438\u043b\u043e\u0436\u0435\u043d\u0438\u0438"] ||
+                  [str isEqualToString:@"\u0411\u0435\u0437\u043e\u043f\u0430\u0441\u043d\u043e\u0441\u0442\u044c"] ||
+                  [str isEqualToString:@"\u0423\u0432\u0435\u0434\u043e\u043c\u043b\u0435\u043d\u0438\u044f"] ||
+                  [str isEqualToString:@"\u041f\u0430\u043f\u043a\u0438"] ||
+                  [str isEqualToString:@"\u041e\u0444\u043e\u0440\u043c\u043b\u0435\u043d\u0438\u0435"] ||
+                  [str isEqualToString:@"\u0418\u0437\u0431\u0440\u0430\u043d\u043d\u043e\u0435"] ||
+                  [str isEqualToString:@"\u041a\u043e\u043d\u0444\u0438\u0434\u0435\u043d\u0446\u0438\u0430\u043b\u044c\u043d\u043e\u0441\u0442\u044c"] ||
+                  [str isEqualToString:@"About"] ||
+                  [str isEqualToString:@"Security"]) {
+                  UIFont *f = attrs[NSFontAttributeName];
+                  if ([f isKindOfClass:[UIFont class]] && f.pointSize >= 14.0 && f.pointSize <= 20.0) {
+                      gCapturedTitleFont = [f retain];
+                  }
+                  UIColor *c = attrs[NSForegroundColorAttributeName];
+                  if ([c isKindOfClass:[UIColor class]]) {
+                      [gCapturedTextColor release];
+                      gCapturedTextColor = [c retain];
+                  }
+              }
+          }
+
+          static id Hook_AttrInit_Base(id self, SEL _cmd, NSString *str, NSDictionary *attrs) {
+              if (gCapturedTitleFont == nil) KometTryCaptureSettingsFont(str, attrs);
+              return ((id (*)(id, SEL, id, id))gOrigAttrInit_Base)(self, _cmd, str, attrs);
+          }
+
+          static id Hook_AttrInit_Conc(id self, SEL _cmd, NSString *str, NSDictionary *attrs) {
+              if (gCapturedTitleFont == nil) KometTryCaptureSettingsFont(str, attrs);
+              return ((id (*)(id, SEL, id, id))gOrigAttrInit_Conc)(self, _cmd, str, attrs);
+          }
+
+          static id Hook_AttrInit_Mut(id self, SEL _cmd, NSString *str, NSDictionary *attrs) {
+              if (gCapturedTitleFont == nil) KometTryCaptureSettingsFont(str, attrs);
+              return ((id (*)(id, SEL, id, id))gOrigAttrInit_Mut)(self, _cmd, str, attrs);
+          }
+
           // ============================================================================
           // 1. Komet Settings ViewController — Rebuilt 1-to-1 After Yaqin's "Безопасность"
           //    (YAQINFormKit cards, exact captured colors/radius/icons/separators)
@@ -1810,11 +1855,14 @@ jobs:
           }
 
           // ============================================================================
-          // 8b. Native Apple Liquid Glass Back Button Island (_TtC10YAQINUIKit23NavigationBarIslandView)
+          // 8b. Native Apple Liquid Glass Back Button Everywhere
+          //     (NavigationBarHeaderView.backButtonView + MaterialNavigationBarHeaderView.leftIsland + NavigationBarIslandView)
           // ============================================================================
 
           static const NSInteger kKometBackGlassTag = 0x4B4D6267;
           static IMP gOrigNavIslandLayout = NULL;
+          static IMP gOrigNavHeaderLayout = NULL;
+          static IMP gOrigMatNavHeaderLayout = NULL;
 
           static UIVisualEffect *KometCreateNativeBackGlassEffect(BOOL dark) {
               @try {
@@ -1839,42 +1887,69 @@ jobs:
               return [UIBlurEffect effectWithStyle:(dark ? UIBlurEffectStyleSystemUltraThinMaterialDark : UIBlurEffectStyleSystemUltraThinMaterialLight)];
           }
 
-          static void Hook_NavIslandLayout(id self, SEL _cmd) {
-              ((void (*)(id, SEL))gOrigNavIslandLayout)(self, _cmd);
-              if (!KometBool(kKometLiquidTabBar, YES)) return;
-              UIView *island = (UIView *)self;
-              CGSize sz = island.bounds.size;
-              // Only apply to compact navigation button islands (Back arrow button / circular pill)
-              if (sz.width < 28.0 || sz.width > 120.0 || sz.height < 28.0 || sz.height > 56.0) return;
+          static void KometApplyGlassToBackButtonView(UIView *btnView, BOOL isIsland) {
+              if (btnView == nil || btnView.hidden || !KometBool(kKometLiquidTabBar, YES)) return;
+              CGSize sz = btnView.bounds.size;
+              if (sz.width < 16.0 || sz.width > 128.0 || sz.height < 16.0 || sz.height > 58.0) return;
 
-              // Hide Yaqin's original materialView (if present) so genuine Apple UIGlassEffect shines cleanly
-              id matView = KometSafeGetObjIvar(island, "materialView");
-              if ([matView isKindOfClass:[UIView class]] && matView != island) {
-                  UIView *mv = (UIView *)matView;
-                  if (!mv.hidden && mv.tag != kKometBackGlassTag) mv.hidden = YES;
+              if (isIsland) {
+                  id matView = KometSafeGetObjIvar(btnView, "materialView");
+                  if ([matView isKindOfClass:[UIView class]] && matView != btnView) {
+                      UIView *mv = (UIView *)matView;
+                      if (!mv.hidden && mv.tag != kKometBackGlassTag) mv.hidden = YES;
+                  }
               }
-              if (![island.backgroundColor isEqual:[UIColor clearColor]]) {
-                  island.backgroundColor = [UIColor clearColor];
+              if (![btnView.backgroundColor isEqual:[UIColor clearColor]]) {
+                  btnView.backgroundColor = [UIColor clearColor];
               }
 
-              UIVisualEffectView *glass = (UIVisualEffectView *)[island viewWithTag:kKometBackGlassTag];
+              CGFloat gw = MAX(sz.width, 40.0);
+              CGFloat gh = MAX(sz.height, 40.0);
+              if (gw > 44.0 && gw < 54.0 && gh <= 44.0) gw = gh; // keep compact back arrow perfectly circular
+              CGRect targetFrame = CGRectMake((sz.width - gw) * 0.5, (sz.height - gh) * 0.5, gw, gh);
+              if (btnView.clipsToBounds && (gw > sz.width + 0.5 || gh > sz.height + 0.5)) {
+                  btnView.clipsToBounds = NO;
+              }
+
+              UIVisualEffectView *glass = (UIVisualEffectView *)[btnView viewWithTag:kKometBackGlassTag];
               if (glass == nil || ![glass isKindOfClass:[UIVisualEffectView class]]) {
-                  BOOL dark = (island.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+                  BOOL dark = (btnView.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
                   glass = [[[UIVisualEffectView alloc] initWithEffect:KometCreateNativeBackGlassEffect(dark)] autorelease];
                   glass.tag = kKometBackGlassTag;
                   glass.userInteractionEnabled = NO;
                   glass.clipsToBounds = YES;
-                  glass.frame = island.bounds;
-                  [island insertSubview:glass atIndex:0];
-              } else if (!CGRectEqualToRect(glass.frame, island.bounds)) {
-                  glass.frame = island.bounds;
+                  glass.frame = targetFrame;
+                  [btnView insertSubview:glass atIndex:0];
+              } else if (!CGRectEqualToRect(glass.frame, targetFrame)) {
+                  glass.frame = targetFrame;
               }
-              CGFloat r = sz.height * 0.5;
+              CGFloat r = gh * 0.5;
               if (fabs(glass.layer.cornerRadius - r) > 0.5) {
                   glass.layer.cornerRadius = r;
                   if (@available(iOS 13.0, *)) {
                       glass.layer.cornerCurve = kCACornerCurveContinuous;
                   }
+              }
+          }
+
+          static void Hook_NavIslandLayout(id self, SEL _cmd) {
+              ((void (*)(id, SEL))gOrigNavIslandLayout)(self, _cmd);
+              KometApplyGlassToBackButtonView((UIView *)self, YES);
+          }
+
+          static void Hook_NavHeaderLayout(id self, SEL _cmd) {
+              ((void (*)(id, SEL))gOrigNavHeaderLayout)(self, _cmd);
+              id backBtn = KometSafeGetObjIvar(self, "backButtonView");
+              if ([backBtn isKindOfClass:[UIView class]]) {
+                  KometApplyGlassToBackButtonView((UIView *)backBtn, NO);
+              }
+          }
+
+          static void Hook_MatNavHeaderLayout(id self, SEL _cmd) {
+              ((void (*)(id, SEL))gOrigMatNavHeaderLayout)(self, _cmd);
+              id leftIsl = KometSafeGetObjIvar(self, "leftIsland");
+              if ([leftIsl isKindOfClass:[UIView class]]) {
+                  KometApplyGlassToBackButtonView((UIView *)leftIsl, YES);
               }
           }
 
@@ -2510,8 +2585,14 @@ jobs:
               KometHookMethod("_TtC10YAQINUIKit16TabBarController", "setSelectedIndex:", (IMP)Hook_SetSelIdx_B, &gOrigSetSelIdx_B);
               KometHookMethod("_TtC10YAQINUIKit16TabBarController", "setSelectedViewController:", (IMP)Hook_SetSelVC_B, &gOrigSetSelVC_B);
 
-              // 8. Native Apple Liquid Glass Back Button Island
+              // 8. Exact Settings Font Capture + Native Apple Liquid Glass Back Button Everywhere
+              KometHookMethod("NSAttributedString", "initWithString:attributes:", (IMP)Hook_AttrInit_Base, &gOrigAttrInit_Base);
+              KometHookMethod("NSConcreteAttributedString", "initWithString:attributes:", (IMP)Hook_AttrInit_Conc, &gOrigAttrInit_Conc);
+              KometHookMethod("NSConcreteMutableAttributedString", "initWithString:attributes:", (IMP)Hook_AttrInit_Mut, &gOrigAttrInit_Mut);
+
               KometHookMethod("_TtC10YAQINUIKit23NavigationBarIslandView", "layoutSubviews", (IMP)Hook_NavIslandLayout, &gOrigNavIslandLayout);
+              KometHookMethod("_TtC10YAQINUIKit23NavigationBarHeaderView", "layoutSubviews", (IMP)Hook_NavHeaderLayout, &gOrigNavHeaderLayout);
+              KometHookMethod("_TtC10YAQINUIKit31MaterialNavigationBarHeaderView", "layoutSubviews", (IMP)Hook_MatNavHeaderLayout, &gOrigMatNavHeaderLayout);
 
               [pool drain];
           }
